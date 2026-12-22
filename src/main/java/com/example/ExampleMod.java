@@ -29,6 +29,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
+import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.scores.PlayerTeam;
@@ -121,9 +122,10 @@ public class ExampleMod implements ModInitializer {
 			Identifier.fromNamespaceAndPath("modid", "collar_owner"),
 			builder -> builder.persistent(UUIDUtil.CODEC).copyOnDeath()
 					.syncWith(UUIDUtil.STREAM_CODEC, AttachmentSyncPredicate.all()));
-	private static final AttachmentType<String> COLLAR = AttachmentRegistry.create(
+	public static final AttachmentType<String> COLLAR = AttachmentRegistry.create(
 			Identifier.fromNamespaceAndPath("modid", "collar"),
-			builder -> builder.persistent(Codec.STRING).copyOnDeath());
+			builder -> builder.persistent(Codec.STRING).copyOnDeath()
+					.syncWith(ByteBufCodecs.STRING_UTF8, AttachmentSyncPredicate.all()));
 
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
@@ -156,6 +158,23 @@ public class ExampleMod implements ModInitializer {
 			}
 		}
 		remote = addItem("remote");
+
+		// Our own tab in the creative inventory.
+		Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, Identifier.fromNamespaceAndPath("modid", "items"),
+				FabricCreativeModeTab.builder()
+						.title(Component.literal("Collars & Staff"))
+						.icon(() -> new ItemStack(batStaff))
+						.displayItems((context, output) -> {
+							output.accept(batStaff);
+							output.accept(remote);
+							for (String kind : new String[] { "collar_", "electric_collar_" }) {
+								for (String color : COLORS) {
+									output.accept(COLLARS.get(kind + color + "_iron"));
+									output.accept(COLLARS.get(kind + color + "_gold"));
+								}
+							}
+						})
+						.build());
 
 		UseItemCallback.EVENT.register((player, level, hand) -> {
 			if (!player.isSpectator() && player.getItemInHand(hand).is(remote)) {
