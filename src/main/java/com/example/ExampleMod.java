@@ -20,6 +20,13 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.particles.ParticleTypes;
@@ -86,6 +93,21 @@ public class ExampleMod implements ModInitializer {
 		}
 	}
 
+	// Orders given to bats with the staff.
+	private static final Map<UUID, BatTask> TASKS = new HashMap<>();
+
+	private static class BatTask {
+		Entity goal;
+		boolean carrying;
+		int ticks;
+
+		BatTask(Entity goal) {
+			this.goal = goal;
+		}
+	}
+
+	private static Item batStaff;
+
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
 
@@ -103,6 +125,17 @@ public class ExampleMod implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		ResourceKey<Item> staffKey = ResourceKey.create(Registries.ITEM,
+				Identifier.fromNamespaceAndPath("modid", "bat_staff"));
+		batStaff = Registry.register(BuiltInRegistries.ITEM, staffKey,
+				new Item(new Item.Properties().setId(staffKey).stacksTo(1)));
+
+		UseItemCallback.EVENT.register((player, level, hand) -> {
+			if (player.isSpectator() || !player.getItemInHand(hand).is(batStaff)) return InteractionResult.PASS;
+			if (player instanceof ServerPlayer serverPlayer) fireStaff(serverPlayer);
+			return InteractionResult.SUCCESS;
+		});
+
 		PayloadTypeRegistry.clientboundPlay().register(PetScreen.TYPE, PetScreen.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(NamePet.TYPE, NamePet.CODEC);
 
@@ -274,6 +307,12 @@ public class ExampleMod implements ModInitializer {
 					if (mob.getTarget() != enemy) mob.setTarget(enemy);
 
 					if (mob.isLeashed() || mob.isPassenger() || mob.isVehicle()) continue;
+					BatTask task = TASKS.get(mob.getUUID());
+					if (task != null) {
+						if (!sitting && runTask(level, mob, ownerId, task)) continue;
+						TASKS.remove(mob.getUUID());
+					}
+
 					if (sitting) {
 						holdStill(mob);
 						continue;
@@ -361,6 +400,79 @@ public class ExampleMod implements ModInitializer {
 					target.getX(), target.getY() + target.getBbHeight() + 0.2, target.getZ(), 7, 0.3, 0.3, 0.3, 0.02);
 			petting.start = tick;
 		}
+	}
+
+	private static void fireStaff(ServerPlayer player) {
+		ServerLevel level = (ServerLevel) player.level();
+		Vec3 eyes = player.getEyePosition();
+		// The ray stops at walls.
+		Vec3 end = player.pick(32, 1, false).getLocation();
+
+		Entity hit = null;
+		double nearest = Double.MAX_VALUE;
+		for (Entity entity : level.getAllEntities()) {
+			boolean item = entity instanceof ItemEntity;
+			if (!item && !(entity instanceof Mob mob && !isOwner(mob, player))) continue;
+			Vec3 point = entity.getBoundingBox().inflate(item ? 0.5 : 0.2).clip(eyes, end).orElse(null);
+			if (point != null && eyes.distanceToSqr(point) < nearest) {
+				nearest = eyes.distanceToSqr(point);
+				hit = entity;
+			}
+		}
+
+		Vec3 line = (hit == null ? end : hit.position()).subtract(eyes);
+		for (double d = 1; d < line.length(); d += 1) {
+			Vec3 point = eyes.add(line.normalize().scale(d));
+			level.sendParticles(ParticleTypes.END_ROD, point.x, point.y - 0.2, point.z, 1, 0, 0, 0, 0);
+		}
+		if (hit == null) return;
+
+		for (Entity entity : level.getAllEntities()) {
+			if (entity instanceof Mob bat && bat.getClass().getSimpleName().equals("Bat") && isOwner(bat, player)
+					&& !bat.isLeashed() && !Boolean.TRUE.equals(bat.getAttached(SITTING))
+					&& bat.distanceToSqr(player) < 48 * 48) {
+				TASKS.put(bat.getUUID(), new BatTask(hit));
+				// Only one bat is needed to fetch an item.
+				if (hit instanceof ItemEntity) break;
+			}
+		}
+	}
+
+	// Returns false when the order is finished.
+	private static boolean runTask(ServerLevel level, Mob bat, UUID ownerId, BatTask task) {
+		ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerId);
+		if (owner == null || !owner.isAlive() || owner.level() != level || ++task.ticks > 200) return false;
+		Entity goal = task.carrying ? owner : task.goal;
+		if (!goal.isAlive() || goal.level() != level) return false;
+
+		if (task.carrying) {
+			if (!task.goal.isAlive()) return false;
+			task.goal.teleportTo(bat.getX(), bat.getY() - 0.3, bat.getZ());
+			((ItemEntity) task.goal).setPickUpDelay(10);
+		}
+
+		Vec3 way = goal.position().add(0, goal.getBbHeight() / 2, 0).subtract(bat.position());
+		if (way.length() > 1.3) {
+			bat.setDeltaMovement(way.normalize().scale(0.45));
+			return true;
+		}
+
+		if (task.carrying) {
+			task.goal.teleportTo(owner.getX(), owner.getY(), owner.getZ());
+			((ItemEntity) task.goal).setNoPickUpDelay();
+			return false;
+		}
+		if (goal instanceof ItemEntity) {
+			task.carrying = true;
+			return true;
+		}
+		// Keep trying while the target is still flashing from another bite.
+		if (goal instanceof LivingEntity target
+				&& target.hurtServer(level, level.damageSources().mobAttack(bat), 2)) {
+			owner.heal(2);
+			return false;
+		}
+		return true;
 	}
 
 	private static void returnLead(ServerPlayer holder) {
