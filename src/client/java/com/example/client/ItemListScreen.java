@@ -120,11 +120,11 @@ public class ItemListScreen extends Screen {
 	}
 
 	private double mouseX() {
-		return minecraft.mouseHandler.xpos() * width / minecraft.getWindow().getScreenWidth();
+		return minecraft.mouseHandler.getScaledXPos(minecraft.getWindow());
 	}
 
 	private double mouseY() {
-		return minecraft.mouseHandler.ypos() * height / minecraft.getWindow().getScreenHeight();
+		return minecraft.mouseHandler.getScaledYPos(minecraft.getWindow());
 	}
 
 	// Called every time the screen is set up.
