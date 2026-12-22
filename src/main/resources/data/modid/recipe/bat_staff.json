@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": ["A", "C", "S"],
+  "key": {
+    "A": "minecraft:amethyst_shard",
+    "C": "minecraft:calcite",
+    "S": "minecraft:stick"
+  },
+  "result": {
+    "id": "modid:bat_staff",
+    "count": 1
+  }
+}
