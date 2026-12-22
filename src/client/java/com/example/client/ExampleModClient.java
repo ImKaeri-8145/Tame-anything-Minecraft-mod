@@ -1,10 +1,482 @@
-package com.example.client;
+package com.example;
 
-import net.fabricmc.api.ClientModInitializer;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
-public class ExampleModClient implements ClientModInitializer {
+import com.mojang.serialization.Codec;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentSyncPredicate;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.Container;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec3;
+
+public class ExampleMod implements ModInitializer {
+	// Saved with the world.
+	private static final AttachmentType<UUID> OWNER = AttachmentRegistry.createPersistent(
+			Identifier.fromNamespaceAndPath("modid", "owner"), UUIDUtil.CODEC);
+	private static final AttachmentType<Boolean> SITTING = AttachmentRegistry.createPersistent(
+			Identifier.fromNamespaceAndPath("modid", "sitting"), Codec.BOOL);
+
+	private static final AttachmentType<List<ItemStack>> BAG = AttachmentRegistry.createPersistent(
+			Identifier.fromNamespaceAndPath("modid", "bag"), ItemStack.OPTIONAL_CODEC.listOf());
+
+	// Sent to everyone's game so they can see who is on a lead.
+	public static final AttachmentType<Boolean> LEASHED = AttachmentRegistry.create(
+			Identifier.fromNamespaceAndPath("modid", "leashed"),
+			builder -> builder.syncWith(ByteBufCodecs.BOOL, AttachmentSyncPredicate.all()));
+
+	// Server -> game: the inventory about to open belongs to this mob.
+	public record PetScreen(int entityId) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<PetScreen> TYPE =
+				new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("modid", "pet_screen"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, PetScreen> CODEC = StreamCodec.composite(
+				ByteBufCodecs.VAR_INT, PetScreen::entityId, PetScreen::new);
+
+		@Override
+		public CustomPacketPayload.Type<PetScreen> type() {
+			return TYPE;
+		}
+	}
+
+	// Game -> server: give this mob a name.
+	public record NamePet(int entityId, String name) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<NamePet> TYPE =
+				new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("modid", "name_pet"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, NamePet> CODEC = StreamCodec.composite(
+				ByteBufCodecs.VAR_INT, NamePet::entityId, ByteBufCodecs.STRING_UTF8, NamePet::name, NamePet::new);
+
+		@Override
+		public CustomPacketPayload.Type<NamePet> type() {
+			return TYPE;
+		}
+	}
+
+	// The mob each owner's monsters are currently fighting.
+	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
+
+	// Leashed player -> the player holding the lead.
+	private static final Map<UUID, UUID> LEASHES = new HashMap<>();
+
+	// Petting progress for each player.
+	private static final Map<UUID, Petting> PETTING = new HashMap<>();
+
+	private static class Petting {
+		UUID target;
+		float yaw, pitch;
+		int direction, start, lastTurn;
+	}
+
 	@Override
-	public void onInitializeClient() {
-		// This entrypoint is suitable for setting up client-specific logic, such as rendering.
+	public void onInitialize() {
+		PayloadTypeRegistry.clientboundPlay().register(PetScreen.TYPE, PetScreen.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(NamePet.TYPE, NamePet.CODEC);
+
+		// Naming costs one experience level.
+		ServerPlayNetworking.registerGlobalReceiver(NamePet.TYPE, (payload, context) -> {
+			ServerPlayer player = context.player();
+			Entity entity = ((ServerLevel) player.level()).getEntity(payload.entityId());
+			String name = payload.name().strip();
+			if (!(entity instanceof Mob mob) || !isOwner(mob, player) || player.distanceToSqr(mob) > 64
+					|| name.isEmpty() || name.length() > 50) return;
+			if (!player.isCreative()) {
+				if (player.experienceLevel < 1) return;
+				player.giveExperienceLevels(-1);
+			}
+			mob.setCustomName(Component.literal(name));
+			mob.setCustomNameVisible(true);
+		});
+
+		UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+			// Crouch + right-click your own mob or pet to open its inventory.
+			if (!player.isSpectator() && player.isShiftKeyDown() && hand == InteractionHand.MAIN_HAND
+					&& entity instanceof Mob pet && isOwner(pet, player)) {
+				if (player instanceof ServerPlayer serverPlayer) openBag(serverPlayer, pet);
+				return InteractionResult.SUCCESS;
+			}
+
+			// Leads work on any mob and on players.
+			if (!player.isSpectator() && hand == InteractionHand.MAIN_HAND) {
+				ItemStack held = player.getItemInHand(hand);
+				if (entity instanceof ServerPlayer target && player instanceof ServerPlayer holder) {
+					if (player.getUUID().equals(LEASHES.get(target.getUUID()))) {
+						LEASHES.remove(target.getUUID());
+						target.removeAttached(LEASHED);
+						returnLead(holder);
+						return InteractionResult.SUCCESS;
+					}
+					// No leashing back whoever is leashing you.
+					if (held.is(Items.LEAD) && !LEASHES.containsKey(target.getUUID())
+							&& !target.getUUID().equals(LEASHES.get(holder.getUUID()))) {
+						LEASHES.put(target.getUUID(), holder.getUUID());
+						target.setAttached(LEASHED, true);
+						held.consume(1, player);
+						return InteractionResult.SUCCESS;
+					}
+				} else if (entity instanceof Mob leashMob && !leashMob.isLeashed() && held.is(Items.LEAD)) {
+					if (player instanceof ServerPlayer) {
+						leashMob.setLeashedTo(player, true);
+						held.consume(1, player);
+					}
+					return InteractionResult.SUCCESS;
+				}
+			}
+
+			// Wolves, cats and parrots keep their normal taming and sitting.
+			if (player.isSpectator() || !(entity instanceof Mob mob) || mob instanceof TamableAnimal) {
+				return InteractionResult.PASS;
+			}
+
+			ItemStack stack = player.getItemInHand(hand);
+			boolean monster = mob instanceof Enemy;
+			UUID ownerId = mob.getAttached(OWNER);
+
+			// Sit or stand: owner, empty main hand, not crouching.
+			if (ownerId != null && ownerId.equals(player.getUUID()) && hand == InteractionHand.MAIN_HAND
+					&& stack.isEmpty() && !player.isShiftKeyDown()) {
+				boolean sit = !Boolean.TRUE.equals(mob.getAttached(SITTING));
+				mob.setAttached(SITTING, sit);
+				mob.getNavigation().stop();
+				return InteractionResult.SUCCESS;
+			}
+
+			if (!stack.is(monster ? Items.GOLDEN_APPLE : Items.APPLE)) {
+				return InteractionResult.PASS;
+			}
+			if (!(level instanceof ServerLevel serverLevel)) {
+				return InteractionResult.SUCCESS;
+			}
+			if (ownerId != null) {
+				return InteractionResult.PASS;
+			}
+
+			stack.consume(1, player);
+			boolean tamed = serverLevel.getRandom().nextInt(monster ? 8 : 3) == 0;
+			if (tamed) {
+				mob.setAttached(OWNER, player.getUUID());
+				mob.setPersistenceRequired();
+				mob.setTarget(null);
+			}
+			serverLevel.sendParticles(tamed ? ParticleTypes.HEART : ParticleTypes.SMOKE,
+					mob.getX(), mob.getY() + mob.getBbHeight(), mob.getZ(), 7, 0.3, 0.3, 0.3, 0.02);
+			return InteractionResult.SUCCESS;
+		});
+
+		ServerLivingEntityEvents.ALLOW_DAMAGE.register((victim, source, amount) -> {
+			Entity attacker = source.getEntity();
+
+			if (attacker instanceof Mob mob) {
+				boolean pet = mob instanceof TamableAnimal animal && animal.isTame();
+				UUID ownerId = mob.getAttached(OWNER);
+				// Pets and tamed mobs never hurt players.
+				if (victim instanceof Player && (pet || ownerId != null)) return false;
+				// Tamed monsters only hurt the mob their owner is fighting.
+				if (ownerId != null && mob instanceof Enemy && FIGHTS.get(ownerId) != victim) return false;
+			}
+
+			// Remember who the owner is fighting. Players never count.
+			if (victim instanceof ServerPlayer player && attacker instanceof LivingEntity enemy
+					&& !(enemy instanceof Player)) {
+				startFight(player.getUUID(), enemy);
+			} else if (attacker instanceof ServerPlayer player && !(victim instanceof Player)) {
+				startFight(player.getUUID(), victim);
+			}
+			return true;
+		});
+
+		// Stored items drop when the mob dies.
+		ServerLivingEntityEvents.AFTER_DEATH.register((victim, source) -> {
+			if (!(victim instanceof Mob mob) || !(mob.level() instanceof ServerLevel level)) return;
+			List<ItemStack> bag = mob.getAttached(BAG);
+			if (bag == null) return;
+			for (ItemStack stack : bag) {
+				if (!stack.isEmpty()) mob.spawnAtLocation(level, stack.copy());
+			}
+			mob.removeAttached(BAG);
+		});
+
+		ServerTickEvents.END_SERVER_TICK.register(server -> {
+			FIGHTS.values().removeIf(enemy -> !enemy.isAlive() || enemy.isRemoved());
+
+			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+				checkPetting(player, server.getTickCount());
+			}
+
+			LEASHES.entrySet().removeIf(leash -> {
+				ServerPlayer leashed = server.getPlayerList().getPlayer(leash.getKey());
+				ServerPlayer holder = server.getPlayerList().getPlayer(leash.getValue());
+				// The lead comes off if either one leaves, dies or changes dimension.
+				if (leashed == null || holder == null) {
+					if (leashed != null) leashed.removeAttached(LEASHED);
+					return true;
+				}
+				if (!leashed.isAlive() || !holder.isAlive() || leashed.level() != holder.level()
+						|| leashed.distanceTo(holder) > 16) {
+					returnLead(holder);
+					leashed.removeAttached(LEASHED);
+					return true;
+				}
+				pullLeash((ServerLevel) holder.level(), leashed, holder, server.getTickCount());
+				return false;
+			});
+
+			for (ServerLevel level : server.getAllLevels()) {
+				for (Entity entity : level.getAllEntities()) {
+					if (!(entity instanceof Mob mob)) continue;
+					if (mob instanceof TamableAnimal) {
+						if (((TamableAnimal) mob).isTame() && mob.getTarget() instanceof Player) mob.setTarget(null);
+						continue;
+					}
+					UUID ownerId = mob.getAttached(OWNER);
+					if (ownerId == null) continue;
+
+					boolean sitting = Boolean.TRUE.equals(mob.getAttached(SITTING));
+					LivingEntity enemy = null;
+					// Creepers would blow themselves up, so they don't fight.
+					if (!sitting && mob instanceof Enemy && !mob.getClass().getSimpleName().equals("Creeper")) {
+						enemy = FIGHTS.get(ownerId);
+						if (enemy != null && enemy.level() != level) enemy = null;
+					}
+					if (mob.getTarget() != enemy) mob.setTarget(enemy);
+
+					if (mob.isLeashed() || mob.isPassenger() || mob.isVehicle()) continue;
+					if (sitting) {
+						holdStill(mob);
+						continue;
+					}
+
+					ServerPlayer owner = server.getPlayerList().getPlayer(ownerId);
+					if (owner == null || owner.level() != level || owner.isSpectator()) continue;
+
+					double distance = mob.distanceToSqr(owner);
+					if (distance > 15 * 15) {
+						if (owner.onGround()) {
+							mob.teleportTo(owner.getX(), owner.getY(), owner.getZ());
+						}
+					} else if (enemy != null) {
+						continue;
+					} else if (distance > 5 * 5) {
+						if (server.getTickCount() % 10 == 0) mob.getNavigation().moveTo(owner, 1.2);
+					} else {
+						holdStill(mob);
+					}
+				}
+			}
+		});
+	}
+
+	private static void pullLeash(ServerLevel level, ServerPlayer leashed, ServerPlayer holder, int tick) {
+		Vec3 gap = holder.position().subtract(leashed.position());
+		double distance = gap.length();
+
+		// A dotted line stands in for the rope.
+		if (tick % 4 == 0) {
+			for (int i = 1; i < 8; i++) {
+				Vec3 point = leashed.position().add(gap.scale(i / 8.0));
+				level.sendParticles(ParticleTypes.CRIT, point.x, point.y + 1, point.z, 1, 0, 0, 0, 0);
+			}
+		}
+
+		if (distance > 4) {
+			Vec3 pull = gap.normalize().scale(Math.min(0.6, 0.15 + (distance - 4) * 0.1));
+			leashed.setDeltaMovement(pull.x, Math.max(pull.y + 0.08, -0.4), pull.z);
+			leashed.connection.send(new ClientboundSetEntityMotionPacket(leashed));
+		}
+	}
+
+	// Shaking the crosshair over another player for two seconds pets them.
+	private static void checkPetting(ServerPlayer player, int tick) {
+		Petting petting = PETTING.computeIfAbsent(player.getUUID(), id -> new Petting());
+		Vec3 eyes = player.getEyePosition();
+		Vec3 end = eyes.add(player.getLookAngle().scale(4));
+
+		ServerPlayer target = null;
+		for (ServerPlayer other : ((ServerLevel) player.level()).players()) {
+			if (other != player && !other.isSpectator() && !other.isInvisible() && player.hasLineOfSight(other)
+					&& other.getBoundingBox().inflate(0.4).clip(eyes, end).isPresent()) {
+				target = other;
+			}
+		}
+
+		float turnYaw = Mth.wrapDegrees(player.getYRot() - petting.yaw);
+		float turnPitch = player.getXRot() - petting.pitch;
+		petting.yaw = player.getYRot();
+		petting.pitch = player.getXRot();
+
+		// Start over if they look away, switch players or stop shaking.
+		if (player.isSpectator() || target == null || !target.getUUID().equals(petting.target)
+				|| tick - petting.lastTurn > 10) {
+			petting.target = target == null ? null : target.getUUID();
+			petting.start = tick;
+			petting.lastTurn = tick;
+			petting.direction = 0;
+			return;
+		}
+
+		float turn = Math.abs(turnYaw) > Math.abs(turnPitch) ? turnYaw : turnPitch;
+		if (Math.abs(turn) > 1) {
+			int direction = turn > 0 ? 1 : -1;
+			if (direction != petting.direction) {
+				petting.direction = direction;
+				petting.lastTurn = tick;
+			}
+		}
+
+		if (tick - petting.start >= 40) {
+			((ServerLevel) target.level()).sendParticles(ParticleTypes.HEART,
+					target.getX(), target.getY() + target.getBbHeight() + 0.2, target.getZ(), 7, 0.3, 0.3, 0.3, 0.02);
+			petting.start = tick;
+		}
+	}
+
+	private static void returnLead(ServerPlayer holder) {
+		ItemStack lead = new ItemStack(Items.LEAD);
+		// Drop it at their feet if the inventory is full.
+		if (!holder.getInventory().add(lead)) {
+			holder.spawnAtLocation((ServerLevel) holder.level(), lead);
+		}
+	}
+
+	private static boolean isOwner(Mob mob, Player player) {
+		if (mob instanceof TamableAnimal animal) return animal.isTame() && animal.isOwnedBy(player);
+		return player.getUUID().equals(mob.getAttached(OWNER));
+	}
+
+	private static void openBag(ServerPlayer player, Mob mob) {
+		// Bigger mobs get more rows.
+		float size = mob.getBbWidth() * mob.getBbHeight();
+		int rows = size < 0.6F ? 1 : size < 1.5F ? 2 : 3;
+		MenuType<ChestMenu> type = rows == 1 ? MenuType.GENERIC_9x1
+				: rows == 2 ? MenuType.GENERIC_9x2 : MenuType.GENERIC_9x3;
+		Container bag = new MobBag(mob, rows * 9);
+		ServerPlayNetworking.send(player, new PetScreen(mob.getId()));
+		player.openMenu(new SimpleMenuProvider(
+				(id, inventory, p) -> new ChestMenu(type, id, inventory, bag, rows), mob.getDisplayName()));
+	}
+
+	// The first six slots are what the mob wears and holds. The rest is storage.
+	private static class MobBag implements Container {
+		private static final EquipmentSlot[] WORN = { EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+				EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND };
+
+		private final Mob mob;
+		private final NonNullList<ItemStack> items;
+
+		MobBag(Mob mob, int size) {
+			this.mob = mob;
+			List<ItemStack> saved = mob.getAttached(BAG);
+			int length = Math.max(size - WORN.length, saved == null ? 0 : saved.size());
+			items = NonNullList.withSize(length, ItemStack.EMPTY);
+			if (saved != null) {
+				for (int i = 0; i < saved.size(); i++) items.set(i, saved.get(i).copy());
+			}
+		}
+
+		@Override
+		public int getContainerSize() {
+			return WORN.length + items.size();
+		}
+
+		@Override
+		public boolean isEmpty() {
+			for (int i = 0; i < getContainerSize(); i++) {
+				if (!getItem(i).isEmpty()) return false;
+			}
+			return true;
+		}
+
+		@Override
+		public ItemStack getItem(int slot) {
+			return slot < WORN.length ? mob.getItemBySlot(WORN[slot]) : items.get(slot - WORN.length);
+		}
+
+		@Override
+		public ItemStack removeItem(int slot, int amount) {
+			ItemStack taken = getItem(slot).split(amount);
+			setChanged();
+			return taken;
+		}
+
+		@Override
+		public ItemStack removeItemNoUpdate(int slot) {
+			ItemStack taken = getItem(slot);
+			setItem(slot, ItemStack.EMPTY);
+			return taken;
+		}
+
+		@Override
+		public void setItem(int slot, ItemStack stack) {
+			if (slot < WORN.length) {
+				mob.setItemSlot(WORN[slot], stack);
+				// Anything you give it always drops if it dies.
+				mob.setGuaranteedDrop(WORN[slot]);
+			} else {
+				items.set(slot - WORN.length, stack);
+			}
+			setChanged();
+		}
+
+		@Override
+		public void setChanged() {
+			mob.setAttached(BAG, items.stream().map(ItemStack::copy).toList());
+		}
+
+		@Override
+		public boolean stillValid(Player player) {
+			return mob.isAlive() && !mob.isRemoved() && player.distanceToSqr(mob) < 64;
+		}
+
+		@Override
+		public void clearContent() {
+			for (int i = 0; i < getContainerSize(); i++) setItem(i, ItemStack.EMPTY);
+		}
+	}
+
+	private static void startFight(UUID ownerId, LivingEntity enemy) {
+		// Never turn an owner's own mobs against each other.
+		if (enemy instanceof Mob mob && ownerId.equals(mob.getAttached(OWNER))) return;
+		FIGHTS.put(ownerId, enemy);
+	}
+
+	private static void holdStill(Mob mob) {
+		mob.getNavigation().stop();
+		Vec3 motion = mob.getDeltaMovement();
+		// Bats hover; everything else can still fall.
+		boolean bat = mob.getClass().getSimpleName().equals("Bat");
+		mob.setDeltaMovement(0, bat ? 0 : Math.min(motion.y, 0), 0);
 	}
 }
