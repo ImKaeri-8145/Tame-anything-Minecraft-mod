@@ -7,6 +7,14 @@ import java.util.UUID;
 
 import com.mojang.serialization.Codec;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.attachment.v1.AttachmentSyncPredicate;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
@@ -47,6 +55,37 @@ public class ExampleMod implements ModInitializer {
 	private static final AttachmentType<List<ItemStack>> BAG = AttachmentRegistry.createPersistent(
 			Identifier.fromNamespaceAndPath("modid", "bag"), ItemStack.OPTIONAL_CODEC.listOf());
 
+	// Sent to everyone's game so they can see who is on a lead.
+	public static final AttachmentType<Boolean> LEASHED = AttachmentRegistry.create(
+			Identifier.fromNamespaceAndPath("modid", "leashed"),
+			builder -> builder.syncWith(ByteBufCodecs.BOOL, AttachmentSyncPredicate.all()));
+
+	// Server -> game: the inventory about to open belongs to this mob.
+	public record PetScreen(int entityId) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<PetScreen> TYPE =
+				new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("modid", "pet_screen"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, PetScreen> CODEC = StreamCodec.composite(
+				ByteBufCodecs.VAR_INT, PetScreen::entityId, PetScreen::new);
+
+		@Override
+		public CustomPacketPayload.Type<PetScreen> type() {
+			return TYPE;
+		}
+	}
+
+	// Game -> server: give this mob a name.
+	public record NamePet(int entityId, String name) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<NamePet> TYPE =
+				new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("modid", "name_pet"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, NamePet> CODEC = StreamCodec.composite(
+				ByteBufCodecs.VAR_INT, NamePet::entityId, ByteBufCodecs.STRING_UTF8, NamePet::name, NamePet::new);
+
+		@Override
+		public CustomPacketPayload.Type<NamePet> type() {
+			return TYPE;
+		}
+	}
+
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
 
@@ -64,6 +103,24 @@ public class ExampleMod implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		PayloadTypeRegistry.clientboundPlay().register(PetScreen.TYPE, PetScreen.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(NamePet.TYPE, NamePet.CODEC);
+
+		// Naming costs one experience level.
+		ServerPlayNetworking.registerGlobalReceiver(NamePet.TYPE, (payload, context) -> {
+			ServerPlayer player = context.player();
+			Entity entity = ((ServerLevel) player.level()).getEntity(payload.entityId());
+			String name = payload.name().strip();
+			if (!(entity instanceof Mob mob) || !isOwner(mob, player) || player.distanceToSqr(mob) > 64
+					|| name.isEmpty() || name.length() > 50) return;
+			if (!player.isCreative()) {
+				if (player.experienceLevel < 1) return;
+				player.giveExperienceLevels(-1);
+			}
+			mob.setCustomName(Component.literal(name));
+			mob.setCustomNameVisible(true);
+		});
+
 		UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
 			// Crouch + right-click your own mob or pet to open its inventory.
 			if (!player.isSpectator() && player.isShiftKeyDown() && hand == InteractionHand.MAIN_HAND
@@ -78,6 +135,7 @@ public class ExampleMod implements ModInitializer {
 				if (entity instanceof ServerPlayer target && player instanceof ServerPlayer holder) {
 					if (player.getUUID().equals(LEASHES.get(target.getUUID()))) {
 						LEASHES.remove(target.getUUID());
+						target.removeAttached(LEASHED);
 						returnLead(holder);
 						return InteractionResult.SUCCESS;
 					}
@@ -85,6 +143,7 @@ public class ExampleMod implements ModInitializer {
 					if (held.is(Items.LEAD) && !LEASHES.containsKey(target.getUUID())
 							&& !target.getUUID().equals(LEASHES.get(holder.getUUID()))) {
 						LEASHES.put(target.getUUID(), holder.getUUID());
+						target.setAttached(LEASHED, true);
 						held.consume(1, player);
 						return InteractionResult.SUCCESS;
 					}
@@ -181,10 +240,14 @@ public class ExampleMod implements ModInitializer {
 				ServerPlayer leashed = server.getPlayerList().getPlayer(leash.getKey());
 				ServerPlayer holder = server.getPlayerList().getPlayer(leash.getValue());
 				// The lead comes off if either one leaves, dies or changes dimension.
-				if (leashed == null || holder == null) return true;
+				if (leashed == null || holder == null) {
+					if (leashed != null) leashed.removeAttached(LEASHED);
+					return true;
+				}
 				if (!leashed.isAlive() || !holder.isAlive() || leashed.level() != holder.level()
 						|| leashed.distanceTo(holder) > 16) {
 					returnLead(holder);
+					leashed.removeAttached(LEASHED);
 					return true;
 				}
 				pullLeash((ServerLevel) holder.level(), leashed, holder, server.getTickCount());
@@ -320,6 +383,7 @@ public class ExampleMod implements ModInitializer {
 		MenuType<ChestMenu> type = rows == 1 ? MenuType.GENERIC_9x1
 				: rows == 2 ? MenuType.GENERIC_9x2 : MenuType.GENERIC_9x3;
 		Container bag = new MobBag(mob, rows * 9);
+		ServerPlayNetworking.send(player, new PetScreen(mob.getId()));
 		player.openMenu(new SimpleMenuProvider(
 				(id, inventory, p) -> new ChestMenu(type, id, inventory, bag, rows), mob.getDisplayName()));
 	}
