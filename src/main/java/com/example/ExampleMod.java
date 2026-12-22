@@ -48,6 +48,9 @@ public class ExampleMod implements ModInitializer {
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
 
+	// Leashed player -> the player holding the lead.
+	private static final Map<UUID, UUID> LEASHES = new HashMap<>();
+
 	@Override
 	public void onInitialize() {
 		UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
@@ -56,6 +59,31 @@ public class ExampleMod implements ModInitializer {
 					&& entity instanceof Mob pet && isOwner(pet, player)) {
 				if (player instanceof ServerPlayer serverPlayer) openBag(serverPlayer, pet);
 				return InteractionResult.SUCCESS;
+			}
+
+			// Leads work on any mob and on players.
+			if (!player.isSpectator() && hand == InteractionHand.MAIN_HAND) {
+				ItemStack held = player.getItemInHand(hand);
+				if (entity instanceof ServerPlayer target && player instanceof ServerPlayer holder) {
+					if (player.getUUID().equals(LEASHES.get(target.getUUID()))) {
+						LEASHES.remove(target.getUUID());
+						holder.getInventory().placeItemBackInInventory(new ItemStack(Items.LEAD));
+						return InteractionResult.SUCCESS;
+					}
+					// No leashing back whoever is leashing you.
+					if (held.is(Items.LEAD) && !LEASHES.containsKey(target.getUUID())
+							&& !target.getUUID().equals(LEASHES.get(holder.getUUID()))) {
+						LEASHES.put(target.getUUID(), holder.getUUID());
+						held.consume(1, player);
+						return InteractionResult.SUCCESS;
+					}
+				} else if (entity instanceof Mob leashMob && !leashMob.isLeashed() && held.is(Items.LEAD)) {
+					if (player instanceof ServerPlayer) {
+						leashMob.setLeashedTo(player, true);
+						held.consume(1, player);
+					}
+					return InteractionResult.SUCCESS;
+				}
 			}
 
 			// Wolves, cats and parrots keep their normal taming and sitting.
@@ -134,6 +162,20 @@ public class ExampleMod implements ModInitializer {
 		ServerTickEvents.END_SERVER_TICK.register(server -> {
 			FIGHTS.values().removeIf(enemy -> !enemy.isAlive() || enemy.isRemoved());
 
+			LEASHES.entrySet().removeIf(leash -> {
+				ServerPlayer leashed = server.getPlayerList().getPlayer(leash.getKey());
+				ServerPlayer holder = server.getPlayerList().getPlayer(leash.getValue());
+				// The lead comes off if either one leaves, dies or changes dimension.
+				if (leashed == null || holder == null) return true;
+				if (!leashed.isAlive() || !holder.isAlive() || leashed.level() != holder.level()
+						|| leashed.distanceTo(holder) > 16) {
+					holder.getInventory().placeItemBackInInventory(new ItemStack(Items.LEAD));
+					return true;
+				}
+				pullLeash((ServerLevel) holder.level(), leashed, holder, server.getTickCount());
+				return false;
+			});
+
 			for (ServerLevel level : server.getAllLevels()) {
 				for (Entity entity : level.getAllEntities()) {
 					if (!(entity instanceof Mob mob)) continue;
@@ -177,6 +219,25 @@ public class ExampleMod implements ModInitializer {
 				}
 			}
 		});
+	}
+
+	private static void pullLeash(ServerLevel level, ServerPlayer leashed, ServerPlayer holder, int tick) {
+		Vec3 gap = holder.position().subtract(leashed.position());
+		double distance = gap.length();
+
+		// A dotted line stands in for the rope.
+		if (tick % 4 == 0) {
+			for (int i = 1; i < 8; i++) {
+				Vec3 point = leashed.position().add(gap.scale(i / 8.0));
+				level.sendParticles(ParticleTypes.CRIT, point.x, point.y + 1, point.z, 1, 0, 0, 0, 0);
+			}
+		}
+
+		if (distance > 4) {
+			Vec3 pull = gap.normalize().scale(Math.min(0.6, 0.15 + (distance - 4) * 0.1));
+			leashed.setDeltaMovement(pull.x, Math.max(pull.y + 0.08, -0.4), pull.z);
+			leashed.hurtMarked = true;
+		}
 	}
 
 	private static boolean isOwner(Mob mob, Player player) {
