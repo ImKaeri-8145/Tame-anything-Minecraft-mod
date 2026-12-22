@@ -34,6 +34,7 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 
 public class ExampleMod implements ModInitializer {
@@ -51,6 +52,15 @@ public class ExampleMod implements ModInitializer {
 
 	// Leashed player -> the player holding the lead.
 	private static final Map<UUID, UUID> LEASHES = new HashMap<>();
+
+	// Petting progress for each player.
+	private static final Map<UUID, Petting> PETTING = new HashMap<>();
+
+	private static class Petting {
+		UUID target;
+		float yaw, pitch;
+		int direction, start, lastTurn;
+	}
 
 	@Override
 	public void onInitialize() {
@@ -163,6 +173,10 @@ public class ExampleMod implements ModInitializer {
 		ServerTickEvents.END_SERVER_TICK.register(server -> {
 			FIGHTS.values().removeIf(enemy -> !enemy.isAlive() || enemy.isRemoved());
 
+			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+				checkPetting(player, server.getTickCount());
+			}
+
 			LEASHES.entrySet().removeIf(leash -> {
 				ServerPlayer leashed = server.getPlayerList().getPlayer(leash.getKey());
 				ServerPlayer holder = server.getPlayerList().getPlayer(leash.getValue());
@@ -238,6 +252,51 @@ public class ExampleMod implements ModInitializer {
 			Vec3 pull = gap.normalize().scale(Math.min(0.6, 0.15 + (distance - 4) * 0.1));
 			leashed.setDeltaMovement(pull.x, Math.max(pull.y + 0.08, -0.4), pull.z);
 			leashed.connection.send(new ClientboundSetEntityMotionPacket(leashed));
+		}
+	}
+
+	// Shaking the crosshair over another player for two seconds pets them.
+	private static void checkPetting(ServerPlayer player, int tick) {
+		Petting petting = PETTING.computeIfAbsent(player.getUUID(), id -> new Petting());
+		Vec3 eyes = player.getEyePosition();
+		Vec3 end = eyes.add(player.getLookAngle().scale(4));
+
+		ServerPlayer target = null;
+		for (ServerPlayer other : ((ServerLevel) player.level()).players()) {
+			if (other != player && !other.isSpectator() && !other.isInvisible() && player.hasLineOfSight(other)
+					&& other.getBoundingBox().inflate(0.4).clip(eyes, end).isPresent()) {
+				target = other;
+			}
+		}
+
+		float turnYaw = Mth.wrapDegrees(player.getYRot() - petting.yaw);
+		float turnPitch = player.getXRot() - petting.pitch;
+		petting.yaw = player.getYRot();
+		petting.pitch = player.getXRot();
+
+		// Start over if they look away, switch players or stop shaking.
+		if (player.isSpectator() || target == null || !target.getUUID().equals(petting.target)
+				|| tick - petting.lastTurn > 10) {
+			petting.target = target == null ? null : target.getUUID();
+			petting.start = tick;
+			petting.lastTurn = tick;
+			petting.direction = 0;
+			return;
+		}
+
+		float turn = Math.abs(turnYaw) > Math.abs(turnPitch) ? turnYaw : turnPitch;
+		if (Math.abs(turn) > 1) {
+			int direction = turn > 0 ? 1 : -1;
+			if (direction != petting.direction) {
+				petting.direction = direction;
+				petting.lastTurn = tick;
+			}
+		}
+
+		if (tick - petting.start >= 40) {
+			((ServerLevel) target.level()).sendParticles(ParticleTypes.HEART,
+					target.getX(), target.getY() + target.getBbHeight() + 0.2, target.getZ(), 7, 0.3, 0.3, 0.3, 0.02);
+			petting.start = tick;
 		}
 	}
 
