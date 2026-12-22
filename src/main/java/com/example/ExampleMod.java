@@ -1,5 +1,6 @@
 package com.example;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,16 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.util.context.ContextMap;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.display.FurnaceRecipeDisplay;
+import net.minecraft.world.item.crafting.display.RecipeDisplay;
+import net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.ShapelessCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.SlotDisplay;
+import net.minecraft.world.item.crafting.display.SlotDisplayContext;
+import net.minecraft.world.item.crafting.display.SmithingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.StonecutterRecipeDisplay;
 import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.food.FoodProperties;
@@ -127,6 +138,32 @@ public class ExampleMod implements ModInitializer {
 			builder -> builder.persistent(Codec.STRING).copyOnDeath()
 					.syncWith(ByteBufCodecs.STRING_UTF8, AttachmentSyncPredicate.all()));
 
+	// Game -> server: how is this item made, or what is it used in?
+	public record RecipeAsk(String item, boolean uses) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<RecipeAsk> TYPE =
+				new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("modid", "recipe_ask"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, RecipeAsk> CODEC = StreamCodec.composite(
+				ByteBufCodecs.STRING_UTF8, RecipeAsk::item, ByteBufCodecs.BOOL, RecipeAsk::uses, RecipeAsk::new);
+
+		@Override
+		public CustomPacketPayload.Type<RecipeAsk> type() {
+			return TYPE;
+		}
+	}
+
+	// Server -> game: 11 stacks per recipe (9 grid slots, the station, the result).
+	public record RecipeAnswer(List<ItemStack> stacks) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<RecipeAnswer> TYPE =
+				new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("modid", "recipe_answer"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, RecipeAnswer> CODEC = StreamCodec.composite(
+				ItemStack.OPTIONAL_STREAM_CODEC.apply(ByteBufCodecs.list()), RecipeAnswer::stacks, RecipeAnswer::new);
+
+		@Override
+		public CustomPacketPayload.Type<RecipeAnswer> type() {
+			return TYPE;
+		}
+	}
+
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
 
@@ -188,6 +225,11 @@ public class ExampleMod implements ModInitializer {
 
 		PayloadTypeRegistry.clientboundPlay().register(PetScreen.TYPE, PetScreen.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(NamePet.TYPE, NamePet.CODEC);
+
+		PayloadTypeRegistry.serverboundPlay().register(RecipeAsk.TYPE, RecipeAsk.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(RecipeAnswer.TYPE, RecipeAnswer.CODEC);
+		ServerPlayNetworking.registerGlobalReceiver(RecipeAsk.TYPE, (payload, context) ->
+				ServerPlayNetworking.send(context.player(), findRecipes(context.player(), payload)));
 
 		// Naming costs one experience level.
 		ServerPlayNetworking.registerGlobalReceiver(NamePet.TYPE, (payload, context) -> {
@@ -468,6 +510,63 @@ public class ExampleMod implements ModInitializer {
 					target.getX(), target.getY() + target.getBbHeight() + 0.2, target.getZ(), 7, 0.3, 0.3, 0.3, 0.02);
 			petting.start = tick;
 		}
+	}
+
+	private static RecipeAnswer findRecipes(ServerPlayer player, RecipeAsk ask) {
+		ServerLevel level = (ServerLevel) player.level();
+		ContextMap context = SlotDisplayContext.fromLevel(level);
+		List<ItemStack> found = new ArrayList<>();
+
+		for (RecipeHolder<?> holder : level.recipeAccess().getRecipes()) {
+			for (RecipeDisplay display : holder.value().display()) {
+				// At most 40 recipes.
+				if (found.size() >= 40 * 11) return new RecipeAnswer(found);
+
+				List<ItemStack> grid = new ArrayList<>();
+				for (int i = 0; i < 9; i++) grid.add(ItemStack.EMPTY);
+
+				if (display instanceof ShapedCraftingRecipeDisplay shaped) {
+					for (int i = 0; i < shaped.ingredients().size(); i++) {
+						int slot = i / shaped.width() * 3 + i % shaped.width();
+						grid.set(slot, first(shaped.ingredients().get(i), context));
+					}
+				} else if (display instanceof ShapelessCraftingRecipeDisplay shapeless) {
+					for (int i = 0; i < Math.min(9, shapeless.ingredients().size()); i++) {
+						grid.set(i, first(shapeless.ingredients().get(i), context));
+					}
+				} else if (display instanceof FurnaceRecipeDisplay furnace) {
+					grid.set(4, first(furnace.ingredient(), context));
+				} else if (display instanceof StonecutterRecipeDisplay cutter) {
+					grid.set(4, first(cutter.input(), context));
+				} else if (display instanceof SmithingRecipeDisplay smithing) {
+					grid.set(3, first(smithing.template(), context));
+					grid.set(4, first(smithing.base(), context));
+					grid.set(5, first(smithing.addition(), context));
+				} else {
+					continue;
+				}
+
+				ItemStack result = first(display.result(), context);
+				boolean wanted = ask.uses()
+						? grid.stream().anyMatch(stack -> !stack.isEmpty() && itemId(stack).equals(ask.item()))
+						: !result.isEmpty() && itemId(result).equals(ask.item());
+				if (!wanted) continue;
+
+				found.addAll(grid);
+				found.add(first(display.craftingStation(), context));
+				found.add(result);
+			}
+		}
+		return new RecipeAnswer(found);
+	}
+
+	private static ItemStack first(SlotDisplay slot, ContextMap context) {
+		List<ItemStack> options = slot.resolveForStacks(context);
+		return options.isEmpty() ? ItemStack.EMPTY : options.get(0);
+	}
+
+	public static String itemId(ItemStack stack) {
+		return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
 	}
 
 	private static Item addItem(String name) {
