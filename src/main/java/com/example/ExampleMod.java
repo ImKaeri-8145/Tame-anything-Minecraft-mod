@@ -29,6 +29,10 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.scores.Scoreboard;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.resources.Identifier;
@@ -107,6 +111,19 @@ public class ExampleMod implements ModInitializer {
 	}
 
 	private static Item batStaff;
+	private static Item remote;
+	private static final Map<String, Item> COLLARS = new HashMap<>();
+	private static final String[] COLORS = { "white", "orange", "magenta", "light_blue", "yellow", "lime",
+			"pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black" };
+
+	// Who put a collar on a player, and which collar. Both survive death.
+	public static final AttachmentType<UUID> COLLAR_OWNER = AttachmentRegistry.create(
+			Identifier.fromNamespaceAndPath("modid", "collar_owner"),
+			builder -> builder.persistent(UUIDUtil.CODEC).copyOnDeath()
+					.syncWith(UUIDUtil.STREAM_CODEC, AttachmentSyncPredicate.all()));
+	private static final AttachmentType<String> COLLAR = AttachmentRegistry.create(
+			Identifier.fromNamespaceAndPath("modid", "collar"),
+			builder -> builder.persistent(Codec.STRING).copyOnDeath());
 
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
@@ -130,7 +147,21 @@ public class ExampleMod implements ModInitializer {
 		batStaff = Registry.register(BuiltInRegistries.ITEM, staffKey,
 				new Item(new Item.Properties().setId(staffKey).stacksTo(1)));
 
+		for (String color : COLORS) {
+			for (String metal : new String[] { "iron", "gold" }) {
+				for (String kind : new String[] { "collar_", "electric_collar_" }) {
+					String name = kind + color + "_" + metal;
+					COLLARS.put(name, addItem(name));
+				}
+			}
+		}
+		remote = addItem("remote");
+
 		UseItemCallback.EVENT.register((player, level, hand) -> {
+			if (!player.isSpectator() && player.getItemInHand(hand).is(remote)) {
+				if (player instanceof ServerPlayer serverPlayer) shock(serverPlayer);
+				return InteractionResult.SUCCESS;
+			}
 			if (player.isSpectator() || !player.getItemInHand(hand).is(batStaff)) return InteractionResult.PASS;
 			if (player instanceof ServerPlayer serverPlayer) fireStaff(serverPlayer);
 			return InteractionResult.SUCCESS;
@@ -144,14 +175,26 @@ public class ExampleMod implements ModInitializer {
 			ServerPlayer player = context.player();
 			Entity entity = ((ServerLevel) player.level()).getEntity(payload.entityId());
 			String name = payload.name().strip();
-			if (!(entity instanceof Mob mob) || !isOwner(mob, player) || player.distanceToSqr(mob) > 64
+			boolean myMob = entity instanceof Mob pet && isOwner(pet, player);
+			boolean myPlayer = entity instanceof ServerPlayer other
+					&& player.getUUID().equals(other.getAttached(COLLAR_OWNER));
+			if (!(myMob || myPlayer) || player.distanceToSqr(entity) > 64
 					|| name.isEmpty() || name.length() > 50) return;
 			if (!player.isCreative()) {
 				if (player.experienceLevel < 1) return;
 				player.giveExperienceLevels(-1);
 			}
-			mob.setCustomName(Component.literal(name));
-			mob.setCustomNameVisible(true);
+			if (entity instanceof ServerPlayer other) {
+				// Players show the given name after their own.
+				Scoreboard board = ((ServerLevel) other.level()).getScoreboard();
+				PlayerTeam team = board.getPlayerTeam(teamName(other));
+				if (team == null) team = board.addPlayerTeam(teamName(other));
+				team.setPlayerSuffix(Component.literal(" (" + name + ")"));
+				board.addPlayerToTeam(other.getScoreboardName(), team);
+			} else {
+				entity.setCustomName(Component.literal(name));
+				entity.setCustomNameVisible(true);
+			}
 		});
 
 		UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
@@ -160,6 +203,11 @@ public class ExampleMod implements ModInitializer {
 					&& entity instanceof Mob pet && isOwner(pet, player)) {
 				if (player instanceof ServerPlayer serverPlayer) openBag(serverPlayer, pet);
 				return InteractionResult.SUCCESS;
+			}
+
+			if (!player.isSpectator() && hand == InteractionHand.MAIN_HAND && entity instanceof Player target) {
+				InteractionResult result = useCollar(player, target);
+				if (result != InteractionResult.PASS) return result;
 			}
 
 			// Leads work on any mob and on players.
@@ -267,6 +315,7 @@ public class ExampleMod implements ModInitializer {
 
 			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 				checkPetting(player, server.getTickCount());
+				giveRemote(player);
 			}
 
 			LEASHES.entrySet().removeIf(leash -> {
@@ -399,6 +448,170 @@ public class ExampleMod implements ModInitializer {
 			((ServerLevel) target.level()).sendParticles(ParticleTypes.HEART,
 					target.getX(), target.getY() + target.getBbHeight() + 0.2, target.getZ(), 7, 0.3, 0.3, 0.3, 0.02);
 			petting.start = tick;
+		}
+	}
+
+	private static Item addItem(String name) {
+		ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath("modid", name));
+		return Registry.register(BuiltInRegistries.ITEM, key, new Item(new Item.Properties().setId(key).stacksTo(1)));
+	}
+
+	private static String teamName(Player player) {
+		return "c_" + player.getUUID().toString().substring(0, 13);
+	}
+
+	private static InteractionResult useCollar(Player player, Player target) {
+		ItemStack held = player.getItemInHand(InteractionHand.MAIN_HAND);
+		UUID owner = target.getAttached(COLLAR_OWNER);
+
+		if (owner == null) {
+			String name = null;
+			for (Map.Entry<String, Item> entry : COLLARS.entrySet()) {
+				if (held.is(entry.getValue())) name = entry.getKey();
+			}
+			// The other player accepts by crouching. Nobody can collar their own owner.
+			if (name == null || !target.isShiftKeyDown()
+					|| target.getUUID().equals(player.getAttached(COLLAR_OWNER))) {
+				return InteractionResult.PASS;
+			}
+			if (player instanceof ServerPlayer) {
+				target.setAttached(COLLAR_OWNER, player.getUUID());
+				target.setAttached(COLLAR, name);
+				held.consume(1, player);
+			}
+			return InteractionResult.SUCCESS;
+		}
+
+		if (!owner.equals(player.getUUID())) return InteractionResult.PASS;
+
+		// Shears take the collar off.
+		if (held.is(Items.SHEARS)) {
+			if (player instanceof ServerPlayer holder && target instanceof ServerPlayer other) {
+				Item collar = COLLARS.get(other.getAttached(COLLAR));
+				if (collar != null && !holder.getInventory().add(new ItemStack(collar))) {
+					holder.spawnAtLocation((ServerLevel) holder.level(), new ItemStack(collar));
+				}
+				other.removeAttached(COLLAR_OWNER);
+				other.removeAttached(COLLAR);
+				Scoreboard board = ((ServerLevel) other.level()).getScoreboard();
+				PlayerTeam team = board.getPlayerTeam(teamName(other));
+				if (team != null) board.removePlayerTeam(team);
+			}
+			return InteractionResult.SUCCESS;
+		}
+
+		FoodProperties food = held.get(DataComponents.FOOD);
+		if (food != null) {
+			if (player instanceof ServerPlayer && target.getFoodData().needsFood()) {
+				target.getFoodData().eat(food);
+				held.consume(1, player);
+			}
+			return InteractionResult.SUCCESS;
+		}
+
+		if (held.isEmpty() && player.isShiftKeyDown()) {
+			if (player instanceof ServerPlayer holder && target instanceof ServerPlayer other) {
+				ServerPlayNetworking.send(holder, new PetScreen(other.getId()));
+				Container bag = new PlayerBag(holder, other);
+				holder.openMenu(new SimpleMenuProvider(
+						(id, inventory, p) -> new ChestMenu(MenuType.GENERIC_9x5, id, inventory, bag, 5),
+						other.getDisplayName()));
+			}
+			return InteractionResult.SUCCESS;
+		}
+		return InteractionResult.PASS;
+	}
+
+	// Crafting an electric collar also gives a remote.
+	private static void giveRemote(ServerPlayer player) {
+		for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+			ItemStack stack = player.getInventory().getItem(i);
+			if (!COLLARS.containsValue(stack.getItem()) || !stack.has(DataComponents.CUSTOM_DATA)) continue;
+			stack.remove(DataComponents.CUSTOM_DATA);
+			ItemStack extra = new ItemStack(remote);
+			if (!player.getInventory().add(extra)) player.spawnAtLocation((ServerLevel) player.level(), extra);
+		}
+	}
+
+	private static void shock(ServerPlayer player) {
+		ServerLevel level = (ServerLevel) player.level();
+		for (ServerPlayer other : level.players()) {
+			String collar = other.getAttached(COLLAR);
+			if (player.getUUID().equals(other.getAttached(COLLAR_OWNER))
+					&& collar != null && collar.startsWith("electric_")
+					&& other.hurtServer(level, level.damageSources().magic(), 1)) {
+				level.sendParticles(ParticleTypes.ELECTRIC_SPARK,
+						other.getX(), other.getY() + 1.4, other.getZ(), 15, 0.3, 0.3, 0.3, 0.1);
+			}
+		}
+	}
+
+	// A collared player's equipment (first six slots), then their inventory.
+	private static class PlayerBag implements Container {
+		private final ServerPlayer holder;
+		private final ServerPlayer target;
+
+		PlayerBag(ServerPlayer holder, ServerPlayer target) {
+			this.holder = holder;
+			this.target = target;
+		}
+
+		@Override
+		public int getContainerSize() {
+			return 45;
+		}
+
+		@Override
+		public boolean isEmpty() {
+			return false;
+		}
+
+		@Override
+		public ItemStack getItem(int slot) {
+			if (slot < 6) return target.getItemBySlot(MobBag.WORN[slot]);
+			return slot < 42 ? target.getInventory().getItem(slot - 6) : ItemStack.EMPTY;
+		}
+
+		@Override
+		public ItemStack removeItem(int slot, int amount) {
+			return getItem(slot).split(amount);
+		}
+
+		@Override
+		public ItemStack removeItemNoUpdate(int slot) {
+			ItemStack taken = getItem(slot);
+			setItem(slot, ItemStack.EMPTY);
+			return taken;
+		}
+
+		@Override
+		public void setItem(int slot, ItemStack stack) {
+			if (slot < 6) {
+				target.setItemSlot(MobBag.WORN[slot], stack);
+			} else if (slot < 42) {
+				target.getInventory().setItem(slot - 6, stack);
+			} else if (!stack.isEmpty()) {
+				// The last three slots just hand the item over.
+				ItemStack gift = stack.copy();
+				if (!target.getInventory().add(gift)) {
+					target.spawnAtLocation((ServerLevel) target.level(), gift);
+				}
+			}
+		}
+
+		@Override
+		public void setChanged() {
+		}
+
+		@Override
+		public boolean stillValid(Player player) {
+			return target.isAlive() && !target.isRemoved() && player.level() == target.level()
+					&& player.distanceToSqr(target) < 64
+					&& holder.getUUID().equals(target.getAttached(COLLAR_OWNER));
+		}
+
+		@Override
+		public void clearContent() {
 		}
 	}
 
