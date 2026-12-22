@@ -1,6 +1,19 @@
 package com.example.client;
 
 import com.example.ExampleMod;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityRenderLayerRegistrationCallback;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.player.PlayerModel;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.entity.RenderLayerParent;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
+import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.world.entity.Entity;
+import java.util.Map;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -14,8 +27,24 @@ import net.minecraft.network.chat.Component;
 public class ExampleModClient implements ClientModInitializer {
 	private static int petId = -1;
 
+	// The same colors make_collars.py uses for the item pictures.
+	private static final Map<String, Integer> BANDS = Map.ofEntries(
+			Map.entry("white", 0xE9ECEC), Map.entry("orange", 0xF07613), Map.entry("magenta", 0xBD44B3),
+			Map.entry("light_blue", 0x3AAFD9), Map.entry("yellow", 0xF8C527), Map.entry("lime", 0x70B919),
+			Map.entry("pink", 0xED8DAC), Map.entry("gray", 0x3E4447), Map.entry("light_gray", 0x8E8E86),
+			Map.entry("cyan", 0x158991), Map.entry("purple", 0x792AAC), Map.entry("blue", 0x35399D),
+			Map.entry("brown", 0x724728), Map.entry("green", 0x546D1B), Map.entry("red", 0xA12722),
+			Map.entry("black", 0x141519));
+
+	@SuppressWarnings({ "unchecked", "rawtypes" })
 	@Override
 	public void onInitializeClient() {
+		LivingEntityRenderLayerRegistrationCallback.EVENT.register((type, renderer, helper, context) -> {
+			if (renderer instanceof AvatarRenderer) {
+				helper.register(new CollarLayer((AvatarRenderer) renderer));
+			}
+		});
+
 		ClientPlayNetworking.registerGlobalReceiver(ExampleMod.PetScreen.TYPE,
 				(payload, context) -> petId = payload.entityId());
 
@@ -42,5 +71,54 @@ public class ExampleModClient implements ClientModInitializer {
 			});
 			ScreenEvents.remove(screen).register(removed -> petId = -1);
 		});
+	}
+
+	// Draws the collar around a player's neck.
+	private static class CollarLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
+		CollarLayer(RenderLayerParent<AvatarRenderState, PlayerModel> parent) {
+			super(parent);
+		}
+
+		@Override
+		public void submit(PoseStack poses, SubmitNodeCollector collector, int light, AvatarRenderState state,
+				float limbAngle, float limbDistance) {
+			Minecraft client = Minecraft.getInstance();
+			if (state.isInvisible || client.level == null) return;
+			Entity entity = client.level.getEntity(state.id);
+			String collar = entity == null ? null : entity.getAttached(ExampleMod.COLLAR);
+			if (collar == null) return;
+
+			// The name looks like collar_light_blue_gold or electric_collar_red_iron.
+			String color = collar.substring(collar.indexOf("collar_") + 7, collar.lastIndexOf('_'));
+			int band = 0xFF000000 | BANDS.getOrDefault(color, 0xFFFFFF);
+			int tag = collar.endsWith("_gold") ? 0xFFFAD63C : 0xFFD7D7D7;
+
+			poses.pushPose();
+			// Follow the body, so it moves when crouching or sitting.
+			getParentModel().body.translateAndRotate(poses);
+			collector.submitCustomGeometry(poses, RenderTypes.debugFilledBox(), (pose, buffer) -> {
+				// Sizes are in skin pixels. Negative z is the front.
+				box(pose, buffer, -4.4F, -0.2F, -2.6F, 4.4F, 1.3F, 2.6F, band);
+				box(pose, buffer, -1, 1.3F, -3, 1, 3.3F, -2.4F, tag);
+			});
+			poses.popPose();
+		}
+
+		private static void box(PoseStack.Pose pose, VertexConsumer buffer, float x1, float y1, float z1,
+				float x2, float y2, float z2, int color) {
+			float[][] corners = { { x1, y1, z1 }, { x2, y1, z1 }, { x2, y2, z1 }, { x1, y2, z1 },
+					{ x1, y1, z2 }, { x2, y1, z2 }, { x2, y2, z2 }, { x1, y2, z2 } };
+			int[][] faces = { { 0, 1, 2, 3 }, { 5, 4, 7, 6 }, { 4, 0, 3, 7 }, { 1, 5, 6, 2 },
+					{ 4, 5, 1, 0 }, { 3, 2, 6, 7 } };
+			for (int[] face : faces) {
+				// Both directions, so no side disappears.
+				for (int i = 0; i < 4; i++) vertex(pose, buffer, corners[face[i]], color);
+				for (int i = 3; i >= 0; i--) vertex(pose, buffer, corners[face[i]], color);
+			}
+		}
+
+		private static void vertex(PoseStack.Pose pose, VertexConsumer buffer, float[] point, int color) {
+			buffer.addVertex(pose, point[0] / 16, point[1] / 16, point[2] / 16).setColor(color);
+		}
 	}
 }
