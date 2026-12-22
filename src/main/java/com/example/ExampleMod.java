@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -67,7 +68,7 @@ public class ExampleMod implements ModInitializer {
 				if (entity instanceof ServerPlayer target && player instanceof ServerPlayer holder) {
 					if (player.getUUID().equals(LEASHES.get(target.getUUID()))) {
 						LEASHES.remove(target.getUUID());
-						holder.getInventory().placeItemBackInInventory(new ItemStack(Items.LEAD));
+						returnLead(holder);
 						return InteractionResult.SUCCESS;
 					}
 					// No leashing back whoever is leashing you.
@@ -169,7 +170,7 @@ public class ExampleMod implements ModInitializer {
 				if (leashed == null || holder == null) return true;
 				if (!leashed.isAlive() || !holder.isAlive() || leashed.level() != holder.level()
 						|| leashed.distanceTo(holder) > 16) {
-					holder.getInventory().placeItemBackInInventory(new ItemStack(Items.LEAD));
+					returnLead(holder);
 					return true;
 				}
 				pullLeash((ServerLevel) holder.level(), leashed, holder, server.getTickCount());
@@ -236,7 +237,15 @@ public class ExampleMod implements ModInitializer {
 		if (distance > 4) {
 			Vec3 pull = gap.normalize().scale(Math.min(0.6, 0.15 + (distance - 4) * 0.1));
 			leashed.setDeltaMovement(pull.x, Math.max(pull.y + 0.08, -0.4), pull.z);
-			leashed.hurtMarked = true;
+			leashed.connection.send(new ClientboundSetEntityMotionPacket(leashed));
+		}
+	}
+
+	private static void returnLead(ServerPlayer holder) {
+		ItemStack lead = new ItemStack(Items.LEAD);
+		// Drop it at their feet if the inventory is full.
+		if (!holder.getInventory().add(lead)) {
+			holder.spawnAtLocation((ServerLevel) holder.level(), lead);
 		}
 	}
 
