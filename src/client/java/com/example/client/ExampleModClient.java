@@ -22,6 +22,7 @@ import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 
 public class ExampleModClient implements ClientModInitializer {
@@ -47,6 +48,19 @@ public class ExampleModClient implements ClientModInitializer {
 
 		ClientPlayNetworking.registerGlobalReceiver(ExampleMod.PetScreen.TYPE,
 				(payload, context) -> petId = payload.entityId());
+
+		ClientPlayNetworking.registerGlobalReceiver(ExampleMod.RecipeAnswer.TYPE,
+				(payload, context) -> ItemListScreen.show(payload.stacks()));
+
+		// An "Items" button on every inventory, and the drawing for our item list.
+		ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+			if (screen instanceof AbstractContainerScreen) {
+				Screens.getWidgets(screen).add(Button.builder(Component.literal("Items"),
+						b -> client.setScreenAndShow(new ItemListScreen())).bounds(4, 4, 44, 20).build());
+			} else if (screen instanceof ItemListScreen list) {
+				list.hook();
+			}
+		});
 
 		// Add a name box beside a pet's inventory.
 		ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
