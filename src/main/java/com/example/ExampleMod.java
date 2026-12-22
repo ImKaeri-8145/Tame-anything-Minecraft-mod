@@ -1,6 +1,7 @@
 package com.example;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -11,19 +12,25 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.Container;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
@@ -35,12 +42,22 @@ public class ExampleMod implements ModInitializer {
 	private static final AttachmentType<Boolean> SITTING = AttachmentRegistry.createPersistent(
 			Identifier.fromNamespaceAndPath("modid", "sitting"), Codec.BOOL);
 
+	private static final AttachmentType<List<ItemStack>> BAG = AttachmentRegistry.createPersistent(
+			Identifier.fromNamespaceAndPath("modid", "bag"), ItemStack.OPTIONAL_CODEC.listOf());
+
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
 
 	@Override
 	public void onInitialize() {
 		UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+			// Crouch + right-click your own mob or pet to open its inventory.
+			if (!player.isSpectator() && player.isShiftKeyDown() && hand == InteractionHand.MAIN_HAND
+					&& entity instanceof Mob pet && isOwner(pet, player)) {
+				if (player instanceof ServerPlayer serverPlayer) openBag(serverPlayer, pet);
+				return InteractionResult.SUCCESS;
+			}
+
 			// Wolves, cats and parrots keep their normal taming and sitting.
 			if (player.isSpectator() || !(entity instanceof Mob mob) || mob instanceof TamableAnimal) {
 				return InteractionResult.PASS;
@@ -103,6 +120,17 @@ public class ExampleMod implements ModInitializer {
 			return true;
 		});
 
+		// Stored items drop when the mob dies.
+		ServerLivingEntityEvents.AFTER_DEATH.register((victim, source) -> {
+			if (!(victim instanceof Mob mob) || !(mob.level() instanceof ServerLevel level)) return;
+			List<ItemStack> bag = mob.getAttached(BAG);
+			if (bag == null) return;
+			for (ItemStack stack : bag) {
+				if (!stack.isEmpty()) mob.spawnAtLocation(level, stack.copy());
+			}
+			mob.removeAttached(BAG);
+		});
+
 		ServerTickEvents.END_SERVER_TICK.register(server -> {
 			FIGHTS.values().removeIf(enemy -> !enemy.isAlive() || enemy.isRemoved());
 
@@ -149,6 +177,100 @@ public class ExampleMod implements ModInitializer {
 				}
 			}
 		});
+	}
+
+	private static boolean isOwner(Mob mob, Player player) {
+		if (mob instanceof TamableAnimal animal) return animal.isTame() && animal.isOwnedBy(player);
+		return player.getUUID().equals(mob.getAttached(OWNER));
+	}
+
+	private static void openBag(ServerPlayer player, Mob mob) {
+		// Bigger mobs get more rows.
+		float size = mob.getBbWidth() * mob.getBbHeight();
+		int rows = size < 0.6F ? 1 : size < 1.5F ? 2 : 3;
+		MenuType<ChestMenu> type = rows == 1 ? MenuType.GENERIC_9x1
+				: rows == 2 ? MenuType.GENERIC_9x2 : MenuType.GENERIC_9x3;
+		Container bag = new MobBag(mob, rows * 9);
+		player.openMenu(new SimpleMenuProvider(
+				(id, inventory, p) -> new ChestMenu(type, id, inventory, bag, rows), mob.getDisplayName()));
+	}
+
+	// The first six slots are what the mob wears and holds. The rest is storage.
+	private static class MobBag implements Container {
+		private static final EquipmentSlot[] WORN = { EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+				EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND };
+
+		private final Mob mob;
+		private final NonNullList<ItemStack> items;
+
+		MobBag(Mob mob, int size) {
+			this.mob = mob;
+			List<ItemStack> saved = mob.getAttached(BAG);
+			int length = Math.max(size - WORN.length, saved == null ? 0 : saved.size());
+			items = NonNullList.withSize(length, ItemStack.EMPTY);
+			if (saved != null) {
+				for (int i = 0; i < saved.size(); i++) items.set(i, saved.get(i).copy());
+			}
+		}
+
+		@Override
+		public int getContainerSize() {
+			return WORN.length + items.size();
+		}
+
+		@Override
+		public boolean isEmpty() {
+			for (int i = 0; i < getContainerSize(); i++) {
+				if (!getItem(i).isEmpty()) return false;
+			}
+			return true;
+		}
+
+		@Override
+		public ItemStack getItem(int slot) {
+			return slot < WORN.length ? mob.getItemBySlot(WORN[slot]) : items.get(slot - WORN.length);
+		}
+
+		@Override
+		public ItemStack removeItem(int slot, int amount) {
+			ItemStack taken = getItem(slot).split(amount);
+			setChanged();
+			return taken;
+		}
+
+		@Override
+		public ItemStack removeItemNoUpdate(int slot) {
+			ItemStack taken = getItem(slot);
+			setItem(slot, ItemStack.EMPTY);
+			return taken;
+		}
+
+		@Override
+		public void setItem(int slot, ItemStack stack) {
+			if (slot < WORN.length) {
+				mob.setItemSlot(WORN[slot], stack);
+				// Anything you give it always drops if it dies.
+				mob.setGuaranteedDrop(WORN[slot]);
+			} else {
+				items.set(slot - WORN.length, stack);
+			}
+			setChanged();
+		}
+
+		@Override
+		public void setChanged() {
+			mob.setAttached(BAG, items.stream().map(ItemStack::copy).toList());
+		}
+
+		@Override
+		public boolean stillValid(Player player) {
+			return mob.isAlive() && !mob.isRemoved() && player.distanceToSqr(mob) < 64;
+		}
+
+		@Override
+		public void clearContent() {
+			for (int i = 0; i < getContainerSize(); i++) setItem(i, ItemStack.EMPTY);
+		}
 	}
 
 	private static void startFight(UUID ownerId, LivingEntity enemy) {
