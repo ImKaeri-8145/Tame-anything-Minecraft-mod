@@ -37,6 +37,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.component.CustomData;
@@ -685,7 +686,7 @@ public class ExampleMod implements ModInitializer {
 		CompoundTag tag = data.copyTag();
 		Entity creature = EntityType.create(
 				TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag),
-				level, EntitySpawnReason.BUCKET).orElse(null);
+				level, new EntitySpawnRequest(EntitySpawnReason.BUCKET, true)).orElse(null);
 		if (creature == null) return;
 
 		if (level.getFluidState(pos).isEmpty()) level.setBlockAndUpdate(pos, Blocks.WATER.defaultBlockState());
