@@ -5,6 +5,9 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityRenderLayerRegistrationCallback;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.core.registries.BuiltInClientRegistries;
+import net.minecraft.client.gui.screens.MenuScreens;
+import net.minecraft.core.WritableRegistry;
 import net.minecraft.client.model.player.PlayerModel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.RenderLayerParent;
@@ -40,6 +43,9 @@ public class ExampleModClient implements ClientModInitializer {
 	@SuppressWarnings({ "unchecked", "rawtypes" })
 	@Override
 	public void onInitializeClient() {
+		MenuScreens.register((WritableRegistry<MenuScreens.ScreenConstructor<?, ?>>) BuiltInClientRegistries.MENU_SCREEN,
+				ExampleMod.MOB_MENU, MobScreen::new);
+
 		LivingEntityRenderLayerRegistrationCallback.EVENT.register((type, renderer, helper, context) -> {
 			if (renderer instanceof AvatarRenderer) {
 				helper.register(new CollarLayer((AvatarRenderer) renderer));
@@ -64,7 +70,7 @@ public class ExampleModClient implements ClientModInitializer {
 
 		// Add a name box beside a pet's inventory.
 		ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-			if (petId < 0 || !(screen instanceof ContainerScreen)) return;
+			if (petId < 0 || !(screen instanceof ContainerScreen || screen instanceof MobScreen)) return;
 			int id = petId;
 			int x = width / 2 + 92;
 			int y = height / 2 - 30;
