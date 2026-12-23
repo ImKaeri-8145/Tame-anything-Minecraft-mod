@@ -93,4 +93,7 @@ for color, rgb in COLORS.items():
 save(f"{ASSETS}/textures/item/remote.png", png(remote))
 model("remote")
 item("remote", "remote")
+save_json(f"{ASSETS}/items/creature_bucket.json",
+          {"model": {"type": "minecraft:model", "model": "minecraft:item/water_bucket"}})
+names["item.modid.creature_bucket"] = "Creature Bucket"
 save_json(f"{ASSETS}/lang/en_us.json", names)
