@@ -20,30 +20,38 @@ public class ExampleClientMixin {
 		Minecraft client = Minecraft.getInstance();
 		if (client.level == null) return;
 		Entity entity = client.level.getEntity(avatar.id);
-		if (entity == null || !Boolean.TRUE.equals(entity.getAttached(ExampleMod.LEASHED))) return;
+		// Sits when on a lead or wearing a collar.
+		if (entity == null || !(Boolean.TRUE.equals(entity.getAttached(ExampleMod.LEASHED))
+				|| entity.getAttached(ExampleMod.COLLAR) != null)) return;
 
 		HumanoidModel<?> model = (HumanoidModel<?>) (Object) this;
-		// Back leaning forward, hips on the ground.
-		model.body.xRot = 0.45F;
+		// Sitting up like a puppy: bottom on the ground, chest up.
+		model.body.xRot = 0.25F;
 		model.body.yRot = 0;
-		model.body.y = 9.2F;
-		model.body.z = -1.2F;
-		model.head.y = 9.2F;
-		model.head.z = -1.2F;
-		// Arms straight down like front paws.
-		model.rightArm.xRot = -0.15F;
-		model.leftArm.xRot = -0.15F;
-		model.rightArm.zRot = 0;
-		model.leftArm.zRot = 0;
-		model.rightArm.y = 11.5F;
-		model.leftArm.y = 11.5F;
-		model.rightArm.z = -1;
-		model.leftArm.z = -1;
-		// Legs folded out in front.
-		model.rightLeg.xRot = -1.4F;
-		model.leftLeg.xRot = -1.4F;
-		model.rightLeg.yRot = 0.35F;
-		model.leftLeg.yRot = -0.35F;
+		model.body.y = 8.4F;
+		model.body.z = 0;
+		model.head.y = 8.4F;
+		model.head.z = 0;
+		// A curious head tilt.
+		model.head.zRot = 0.18F;
+		// Front paws together on the ground, between the knees.
+		model.rightArm.xRot = -0.25F;
+		model.leftArm.xRot = -0.25F;
+		model.rightArm.yRot = 0;
+		model.leftArm.yRot = 0;
+		model.rightArm.zRot = -0.12F;
+		model.leftArm.zRot = 0.12F;
+		model.rightArm.y = 11.2F;
+		model.leftArm.y = 11.2F;
+		model.rightArm.z = -0.5F;
+		model.leftArm.z = -0.5F;
+		// Back legs folded, knees out to the sides.
+		model.rightLeg.xRot = -1.45F;
+		model.leftLeg.xRot = -1.45F;
+		model.rightLeg.yRot = 0.6F;
+		model.leftLeg.yRot = -0.6F;
+		model.rightLeg.x = -2.6F;
+		model.leftLeg.x = 2.6F;
 		model.rightLeg.y = 20;
 		model.leftLeg.y = 20;
 		model.rightLeg.z = 3;
