@@ -30,6 +30,21 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
+import net.fabricmc.fabric.api.menu.v1.ExtendedMenuProvider;
+import net.fabricmc.fabric.api.menu.v1.ExtendedMenuType;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.util.context.ContextMap;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.display.FurnaceRecipeDisplay;
@@ -164,6 +179,21 @@ public class ExampleMod implements ModInitializer {
 		}
 	}
 
+	public static final MenuType<MobMenu> MOB_MENU =
+			new ExtendedMenuType<>(MobMenu::new, ByteBufCodecs.VAR_INT);
+
+	// The real name of a mob while "(Sit)" is shown after it.
+	private static final AttachmentType<String> SIT_NAME = AttachmentRegistry.createPersistent(
+			Identifier.fromNamespaceAndPath("modid", "sit_name"), Codec.STRING);
+
+	private static Item creatureBucket;
+	// Mobs that need water.
+	private static final List<String> AQUATIC = List.of("Cod", "Salmon", "TropicalFish", "Pufferfish",
+			"Tadpole", "Axolotl", "Squid", "GlowSquid", "Dolphin", "Guardian", "ElderGuardian");
+	// The ones the normal game can already put in a bucket.
+	private static final List<String> VANILLA_BUCKET = List.of("Cod", "Salmon", "TropicalFish",
+			"Pufferfish", "Tadpole", "Axolotl");
+
 	// The mob each owner's monsters are currently fighting.
 	private static final Map<UUID, LivingEntity> FIGHTS = new HashMap<>();
 
@@ -195,6 +225,8 @@ public class ExampleMod implements ModInitializer {
 			}
 		}
 		remote = addItem("remote");
+		creatureBucket = addItem("creature_bucket");
+		Registry.register(BuiltInRegistries.MENU, Identifier.fromNamespaceAndPath("modid", "mob"), MOB_MENU);
 
 		// Our own tab in the creative inventory.
 		Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, Identifier.fromNamespaceAndPath("modid", "items"),
@@ -214,6 +246,10 @@ public class ExampleMod implements ModInitializer {
 						.build());
 
 		UseItemCallback.EVENT.register((player, level, hand) -> {
+			if (!player.isSpectator() && player.getItemInHand(hand).is(creatureBucket)) {
+				if (player instanceof ServerPlayer serverPlayer) release(serverPlayer, hand);
+				return InteractionResult.SUCCESS;
+			}
 			if (!player.isSpectator() && player.getItemInHand(hand).is(remote)) {
 				if (player instanceof ServerPlayer serverPlayer) shock(serverPlayer);
 				return InteractionResult.SUCCESS;
@@ -253,7 +289,9 @@ public class ExampleMod implements ModInitializer {
 				team.setPlayerSuffix(Component.literal(" (" + name + ")"));
 				board.addPlayerToTeam(other.getScoreboardName(), team);
 			} else {
-				entity.setCustomName(Component.literal(name));
+				boolean sitting = entity.getAttached(SIT_NAME) != null;
+				if (sitting) entity.setAttached(SIT_NAME, name);
+				entity.setCustomName(Component.literal(sitting ? name + " (Sit)" : name));
 				entity.setCustomNameVisible(true);
 			}
 		});
@@ -296,6 +334,19 @@ public class ExampleMod implements ModInitializer {
 					}
 					return InteractionResult.SUCCESS;
 				}
+			}
+
+			// A water bucket picks up water creatures.
+			if (!player.isSpectator() && entity instanceof Mob fish && AQUATIC.contains(fish.getClass().getSimpleName())
+					&& player.getItemInHand(hand).is(Items.WATER_BUCKET)) {
+				boolean owned = fish instanceof TamableAnimal animal ? animal.isTame() : fish.getAttached(OWNER) != null;
+				// Untamed fish use the normal fish buckets.
+				if (!owned && VANILLA_BUCKET.contains(fish.getClass().getSimpleName())) return InteractionResult.PASS;
+				if (player instanceof ServerPlayer serverPlayer) {
+					if (owned && !isOwner(fish, player)) return InteractionResult.FAIL;
+					capture(serverPlayer, hand, fish);
+				}
+				return InteractionResult.SUCCESS;
 			}
 
 			// Wolves, cats and parrots keep their normal taming and sitting.
@@ -402,12 +453,14 @@ public class ExampleMod implements ModInitializer {
 					if (!(entity instanceof Mob mob)) continue;
 					if (mob instanceof TamableAnimal) {
 						if (((TamableAnimal) mob).isTame() && mob.getTarget() instanceof Player) mob.setTarget(null);
+						if (((TamableAnimal) mob).isTame()) showSit(mob, ((TamableAnimal) mob).isOrderedToSit());
 						continue;
 					}
 					UUID ownerId = mob.getAttached(OWNER);
 					if (ownerId == null) continue;
 
 					boolean sitting = Boolean.TRUE.equals(mob.getAttached(SITTING));
+					showSit(mob, sitting);
 					LivingEntity enemy = null;
 					// Creepers would blow themselves up, so they don't fight.
 					if (!sitting && mob instanceof Enemy && !mob.getClass().getSimpleName().equals("Creeper")) {
@@ -432,8 +485,11 @@ public class ExampleMod implements ModInitializer {
 					if (owner == null || owner.level() != level || owner.isSpectator()) continue;
 
 					double distance = mob.distanceToSqr(owner);
+					boolean aquatic = AQUATIC.contains(mob.getClass().getSimpleName());
 					if (distance > 15 * 15) {
-						if (owner.onGround()) {
+						if (aquatic) {
+							if (owner.onGround() || owner.isInWater()) teleportToWater(level, mob, owner);
+						} else if (owner.onGround()) {
 							mob.teleportTo(owner.getX(), owner.getY(), owner.getZ());
 						}
 					} else if (enemy != null) {
@@ -574,6 +630,69 @@ public class ExampleMod implements ModInitializer {
 		return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
 	}
 
+	// Shows "(Sit)" after the name while a mob is sitting.
+	private static void showSit(Mob mob, boolean sitting) {
+		String saved = mob.getAttached(SIT_NAME);
+		if (sitting && saved == null) {
+			String name = mob.getCustomName() == null ? "" : mob.getCustomName().getString();
+			mob.setAttached(SIT_NAME, name);
+			String shown = name.isEmpty() ? mob.getType().getDescription().getString() : name;
+			mob.setCustomName(Component.literal(shown + " (Sit)"));
+			mob.setCustomNameVisible(true);
+		} else if (!sitting && saved != null) {
+			mob.setCustomName(saved.isEmpty() ? null : Component.literal(saved));
+			mob.setCustomNameVisible(!saved.isEmpty());
+			mob.removeAttached(SIT_NAME);
+		}
+	}
+
+	private static void teleportToWater(ServerLevel level, Mob mob, ServerPlayer owner) {
+		BlockPos at = owner.blockPosition();
+		for (BlockPos pos : BlockPos.betweenClosed(at.offset(-4, -3, -4), at.offset(4, 2, 4))) {
+			if (level.getFluidState(pos).is(FluidTags.WATER)) {
+				mob.teleportTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+				return;
+			}
+		}
+	}
+
+	// Stores the whole creature, so taming, name and items are kept.
+	private static void capture(ServerPlayer player, InteractionHand hand, Mob fish) {
+		TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING,
+				player.level().registryAccess());
+		fish.stopRiding();
+		if (!fish.save(output)) return;
+
+		ItemStack bucket = new ItemStack(creatureBucket);
+		bucket.set(DataComponents.CUSTOM_DATA, CustomData.of(output.buildResult()));
+		bucket.set(DataComponents.CUSTOM_NAME, Component.literal("Bucket of " + fish.getName().getString()));
+		fish.discard();
+		player.setItemInHand(hand, bucket);
+	}
+
+	private static void release(ServerPlayer player, InteractionHand hand) {
+		ServerLevel level = (ServerLevel) player.level();
+		CustomData data = player.getItemInHand(hand).get(DataComponents.CUSTOM_DATA);
+		if (data == null || !(player.pick(5, 1, true) instanceof BlockHitResult hit)
+				|| hit.getType() == HitResult.Type.MISS) return;
+
+		BlockPos pos = hit.getBlockPos();
+		if (!level.getFluidState(pos).is(FluidTags.WATER)) {
+			pos = pos.relative(hit.getDirection());
+			if (!level.getFluidState(pos).is(FluidTags.WATER) && !level.getBlockState(pos).isAir()) return;
+		}
+
+		CompoundTag tag = data.copyTag();
+		Entity creature = EntityType.create(
+				TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag),
+				level, EntitySpawnReason.BUCKET).orElse(null);
+		if (creature == null) return;
+
+		if (level.getFluidState(pos).isEmpty()) level.setBlockAndUpdate(pos, Blocks.WATER.defaultBlockState());
+		creature.setPos(pos.getX() + 0.5, pos.getY() + 0.1, pos.getZ() + 0.5);
+		if (level.addFreshEntity(creature)) player.setItemInHand(hand, new ItemStack(Items.BUCKET));
+	}
+
 	private static Item addItem(String name) {
 		ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath("modid", name));
 		return Registry.register(BuiltInRegistries.ITEM, key, new Item(new Item.Properties().setId(key).stacksTo(1)));
@@ -670,6 +789,9 @@ public class ExampleMod implements ModInitializer {
 	}
 
 	// A collared player's equipment (first six slots), then their inventory.
+	private static final EquipmentSlot[] PLAYER_WORN = { EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+			EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND };
+
 	private static class PlayerBag implements Container {
 		private final ServerPlayer holder;
 		private final ServerPlayer target;
@@ -691,7 +813,7 @@ public class ExampleMod implements ModInitializer {
 
 		@Override
 		public ItemStack getItem(int slot) {
-			if (slot < 6) return target.getItemBySlot(MobBag.WORN[slot]);
+			if (slot < 6) return target.getItemBySlot(PLAYER_WORN[slot]);
 			return slot < 42 ? target.getInventory().getItem(slot - 6) : ItemStack.EMPTY;
 		}
 
@@ -710,7 +832,7 @@ public class ExampleMod implements ModInitializer {
 		@Override
 		public void setItem(int slot, ItemStack stack) {
 			if (slot < 6) {
-				target.setItemSlot(MobBag.WORN[slot], stack);
+				target.setItemSlot(PLAYER_WORN[slot], stack);
 			} else if (slot < 42) {
 				target.getInventory().setItem(slot - 6, stack);
 			} else if (!stack.isEmpty()) {
@@ -825,33 +947,58 @@ public class ExampleMod implements ModInitializer {
 	}
 
 	private static void openBag(ServerPlayer player, Mob mob) {
-		// Bigger mobs get more rows.
 		float size = mob.getBbWidth() * mob.getBbHeight();
-		int rows = size < 0.6F ? 1 : size < 1.5F ? 2 : 3;
-		MenuType<ChestMenu> type = rows == 1 ? MenuType.GENERIC_9x1
-				: rows == 2 ? MenuType.GENERIC_9x2 : MenuType.GENERIC_9x3;
-		Container bag = new MobBag(mob, rows * 9);
+		int storage = size < 1.0F ? 3 : size <= 1.3F ? 14 : 27;
+
+		// The off hand is no longer used, so hand back anything left there.
+		ItemStack offhand = mob.getItemBySlot(EquipmentSlot.OFFHAND);
+		if (!offhand.isEmpty()) {
+			mob.spawnAtLocation((ServerLevel) mob.level(), offhand.copy());
+			mob.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+		}
+
+		Container bag = new MobBag(mob, storage);
 		ServerPlayNetworking.send(player, new PetScreen(mob.getId()));
-		player.openMenu(new SimpleMenuProvider(
-				(id, inventory, p) -> new ChestMenu(type, id, inventory, bag, rows), mob.getDisplayName()));
+		player.openMenu(new ExtendedMenuProvider<Integer>() {
+			@Override
+			public Integer getScreenOpeningData(ServerPlayer opener) {
+				return storage;
+			}
+
+			@Override
+			public Component getDisplayName() {
+				return mob.getDisplayName();
+			}
+
+			@Override
+			public AbstractContainerMenu createMenu(int id, net.minecraft.world.entity.player.Inventory inventory,
+					Player opener) {
+				return new MobMenu(id, inventory, bag, storage);
+			}
+		});
 	}
 
-	// The first six slots are what the mob wears and holds. The rest is storage.
+	// Four armor slots, one tool slot, then storage.
 	private static class MobBag implements Container {
 		private static final EquipmentSlot[] WORN = { EquipmentSlot.HEAD, EquipmentSlot.CHEST,
-				EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND };
+				EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND };
 
 		private final Mob mob;
 		private final NonNullList<ItemStack> items;
 
-		MobBag(Mob mob, int size) {
+		MobBag(Mob mob, int storage) {
 			this.mob = mob;
+			items = NonNullList.withSize(storage, ItemStack.EMPTY);
 			List<ItemStack> saved = mob.getAttached(BAG);
-			int length = Math.max(size - WORN.length, saved == null ? 0 : saved.size());
-			items = NonNullList.withSize(length, ItemStack.EMPTY);
-			if (saved != null) {
-				for (int i = 0; i < saved.size(); i++) items.set(i, saved.get(i).copy());
+			if (saved == null) return;
+			int next = 0;
+			for (ItemStack stack : saved) {
+				if (stack.isEmpty()) continue;
+				// Anything that no longer fits is dropped, never deleted.
+				if (next < storage) items.set(next++, stack.copy());
+				else mob.spawnAtLocation((ServerLevel) mob.level(), stack.copy());
 			}
+			setChanged();
 		}
 
 		@Override
@@ -925,6 +1072,6 @@ public class ExampleMod implements ModInitializer {
 		Vec3 motion = mob.getDeltaMovement();
 		// Bats hover; everything else can still fall.
 		boolean bat = mob.getClass().getSimpleName().equals("Bat");
-		mob.setDeltaMovement(0, bat ? 0 : Math.min(motion.y, 0), 0);
+		mob.setDeltaMovement(0, bat || mob.isInWater() ? 0 : Math.min(motion.y, 0), 0);
 	}
 }
