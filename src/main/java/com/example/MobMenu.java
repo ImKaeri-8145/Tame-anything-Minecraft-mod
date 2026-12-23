@@ -31,7 +31,7 @@ public class MobMenu extends AbstractContainerMenu {
 
 		for (int i = 0; i < 4; i++) {
 			EquipmentSlot type = ARMOR[i];
-			addSlot(new Slot(mob, i, 8, 18 + i * 18) {
+			addSlot(new Slot(mob, i, 8, 18 + i * 18, Slot.Section.EQUIPMENT) {
 				@Override
 				public boolean mayPlace(ItemStack stack) {
 					Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
@@ -44,16 +44,16 @@ public class MobMenu extends AbstractContainerMenu {
 				}
 			});
 		}
-		addSlot(new Slot(mob, 4, 26, 72));
+		addSlot(new Slot(mob, 4, 26, 72, Slot.Section.EQUIPMENT));
 		for (int i = 0; i < storage; i++) {
-			addSlot(new Slot(mob, 5 + i, 44 + i % 7 * 18, 18 + i / 7 * 18));
+			addSlot(new Slot(mob, 5 + i, 44 + i % 7 * 18, 18 + i / 7 * 18, Slot.Section.CONTAINER));
 		}
 
 		for (int i = 0; i < 27; i++) {
-			addSlot(new Slot(inventory, 9 + i, 8 + i % 9 * 18, 104 + i / 9 * 18));
+			addSlot(new Slot(inventory, 9 + i, 8 + i % 9 * 18, 104 + i / 9 * 18, Slot.Section.INVENTORY));
 		}
 		for (int i = 0; i < 9; i++) {
-			addSlot(new Slot(inventory, i, 8 + i * 18, 162));
+			addSlot(new Slot(inventory, i, 8 + i * 18, 162, Slot.Section.HOTBAR));
 		}
 	}
 
