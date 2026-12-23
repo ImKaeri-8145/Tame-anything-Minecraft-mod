@@ -1,0 +1,44 @@
+# Tame Anything
+
+Tame almost any creature, equip and name your companions, command bats, and play with leads, collars and petting, with a built-in item and recipe list. Made for Minecraft 26.4.1 with Fabric Loader 0.20.1 or newer and Fabric API. In multiplayer, everyone needs the mod.
+
+## Taming
+- Tame friendly mobs with an apple (1 in 3 chance) and monsters with a golden apple (1 in 6). Wolves, cats and parrots are tamed the usual way.
+- Tamed mobs don't despawn and never damage players.
+- Tamed monsters only attack what you attack, or what attacks you, never players. Creepers don't fight.
+
+## Companions
+- Right-click with an empty hand to make them sit or stand. Sitting mobs show **(Sit)** after their name.
+- They stay still within 5 blocks, follow beyond that, and teleport past 15 blocks while you're on the ground. Wolves, cats and parrots keep their usual sitting and following.
+- Crouch + right-click to open their inventory: 4 armor slots, 1 tool slot and 3, 14 or 27 storage slots depending on size. Items drop if they die.
+- Name them from their inventory for 1 experience level.
+
+## Water creatures
+- Use a water bucket to pick up squid, dolphins, guardians and tamed fish, keeping their name and taming.
+- Tamed water creatures only teleport into nearby water.
+
+## Bat Staff
+Crafted with an amethyst shard over calcite over a stick.
+- Fire at a mob and your standing tamed bats each bite it once, healing you 1 heart per bite.
+- Fire at a dropped item and a bat brings it to you.
+
+## Leads and petting
+- Leash any mob or player.
+- A player who is on a lead or wearing a collar sits like a puppy when crouching.
+- Wiggle your aim over a nearby mob or player for 2 seconds to pet them.
+
+## Collars
+**Collars only work on other players in multiplayer. You can't put one on a mob or on yourself.**
+- Craft with 1 wool + 1 iron or gold nugget, in any order: 16 band colors with a silver or gold tag.
+- The other player accepts by crouching while you put it on.
+- You can feed them, open their inventory and name them.
+- It survives death, and only the person who put it on can remove it, using shears.
+- A player can't collar the person who collared them.
+
+## Electric collar
+- Craft with 1 collar + 1 iron nugget + 1 redstone dust, in any order.
+- Comes with a remote that shocks the wearer for half a heart.
+
+## Extras
+- An **Items** button in inventories opens a searchable list. Left-click shows how to make something, and right-click shows what it's used in.
+- A **Collars & Staff** creative tab.
