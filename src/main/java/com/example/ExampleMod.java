@@ -327,7 +327,7 @@ public class ExampleMod implements ModInitializer {
 			}
 
 			stack.consume(1, player);
-			boolean tamed = serverLevel.getRandom().nextInt(monster ? 8 : 3) == 0;
+			boolean tamed = serverLevel.getRandom().nextInt(monster ? 6 : 3) == 0;
 			if (tamed) {
 				mob.setAttached(OWNER, player.getUUID());
 				mob.setPersistenceRequired();
@@ -467,16 +467,21 @@ public class ExampleMod implements ModInitializer {
 		}
 	}
 
-	// Shaking the crosshair over another player for two seconds pets them.
+	// Shaking the crosshair over a mob or another player for two seconds pets them.
 	private static void checkPetting(ServerPlayer player, int tick) {
 		Petting petting = PETTING.computeIfAbsent(player.getUUID(), id -> new Petting());
 		Vec3 eyes = player.getEyePosition();
 		Vec3 end = eyes.add(player.getLookAngle().scale(4));
 
-		ServerPlayer target = null;
-		for (ServerPlayer other : ((ServerLevel) player.level()).players()) {
-			if (other != player && !other.isSpectator() && !other.isInvisible() && player.hasLineOfSight(other)
-					&& other.getBoundingBox().inflate(0.4).clip(eyes, end).isPresent()) {
+		LivingEntity target = null;
+		double nearest = Double.MAX_VALUE;
+		for (LivingEntity other : player.level().getEntitiesOfClass(LivingEntity.class,
+				player.getBoundingBox().inflate(5))) {
+			if (other == player || !(other instanceof Mob || other instanceof Player)
+					|| other.isSpectator() || other.isInvisible() || !player.hasLineOfSight(other)) continue;
+			Vec3 point = other.getBoundingBox().inflate(0.4).clip(eyes, end).orElse(null);
+			if (point != null && eyes.distanceToSqr(point) < nearest) {
+				nearest = eyes.distanceToSqr(point);
 				target = other;
 			}
 		}
