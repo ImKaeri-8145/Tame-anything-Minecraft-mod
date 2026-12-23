@@ -2,10 +2,50 @@
 	"schemaVersion": 1,
 	"id": "modid",
 	"version": "${version}",
-	"name": "Example Mod",
-	"description": "This is an example description! Tell everyone what your mod is about!",
+	"name": "Tame anything",
+	"description": "Tame Anything
+
+Tame almost any creature, equip and name your companions, command bats, and play with leashes, collars and petting. It also has a built-in item and recipe list. Made for Fabric on Minecraft 26.4.1.
+
+Taming
+Tame friendly mobs with an apple (1 in 3 chance) and monsters with a golden apple (1 in 6 chance). Wolves, cats and parrots are tamed the usual way.
+Tamed mobs don't despawn and never damage players.
+Tamed monsters only attack what you attack, or what attacks you, never players. Creepers don't fight.
+Companions
+Right-click with an empty hand to make them sit or stand.
+They stay still within 5 blocks, follow beyond that, and teleport past 15 blocks while you're on the ground. Wolves, cats and parrots keep their usual sitting and following.
+Crouch + right-click to give them armor, tools and stored items. Bigger mobs have more space, and everything drops if they die.
+Name them from their inventory for 1 experience level.
+Bat Staff
+
+Crafted with an amethyst shard over calcite over a stick.
+
+Fire at a mob and your standing tamed bats each bite it once, healing you 1 heart per bite.
+Fire at a dropped item and a bat brings it to you.
+Leads and petting
+Leash any mob or player.
+A leashed player who crouches sits like a dog.
+Wiggle your aim over any nearby mob or player for 2 seconds to pet them, and hearts appear.
+Collars
+
+Collars only work on other players in multiplayer. You can't put one on a mob or on yourself.
+
+Collar: 1 wool + 1 iron or gold nugget, in any order.
+16 band colors with a silver or gold tag, visible on the player.
+The other player accepts by crouching while you put it on.
+You can feed them, open their inventory and give them a name shown beside their username.
+The collar survives death, and only the person who put it on can remove it, using shears.
+A player can't collar the person who collared them.
+Electric collar
+Recipe: 1 collar + 1 iron nugget + 1 redstone dust, in any order.
+Also gives you a remote that shocks the wearer for half a heart.
+Extras
+An Items button in inventories opens a searchable list. Left-click shows how to make something, and right-click shows what it's used in.
+A Collars & Staff creative tab.
+-The mod reaquires Fabric API
+-only for fabric java 26.4.1",
 	"authors": [
-		"Me!"
+		"Kaeri"
 	],
 	"contact": {
 		"homepage": "https://fabricmc.net/",
