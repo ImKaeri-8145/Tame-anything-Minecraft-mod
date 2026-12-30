@@ -96,4 +96,21 @@ item("remote", "remote")
 save_json(f"{ASSETS}/items/creature_bucket.json",
           {"model": {"type": "minecraft:model", "model": "minecraft:item/water_bucket"}})
 names["item.modid.creature_bucket"] = "Creature Bucket"
+
+
+def outfit(x, y):
+    if 5 <= x <= 10 and 7 <= y <= 12:
+        return (242, 242, 242, 255)
+    if 4 <= x <= 11 and 2 <= y <= 6:
+        return (29, 29, 34, 255)
+    if 7 <= y <= 14 and 4 - (y - 7) // 3 <= x <= 11 + (y - 7) // 3:
+        return (29, 29, 34, 255)
+    return (0, 0, 0, 0)
+
+
+save(f"{ASSETS}/textures/item/maid_outfit.png", png(outfit))
+model("maid_outfit")
+item("maid_outfit", "maid_outfit")
+recipe("maid_outfit", ["minecraft:black_wool", "minecraft:white_wool"])
+names["item.modid.maid_outfit"] = "Maid Outfit"
 save_json(f"{ASSETS}/lang/en_us.json", names)
