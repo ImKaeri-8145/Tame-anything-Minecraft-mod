@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityRenderLayerRegistrationCallback;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.core.registries.BuiltInClientRegistries;
 import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.core.WritableRegistry;
@@ -105,7 +106,11 @@ public class ExampleModClient implements ClientModInitializer {
 			Minecraft client = Minecraft.getInstance();
 			if (state.isInvisible || client.level == null) return;
 			Entity entity = client.level.getEntity(state.id);
-			String collar = entity == null ? null : entity.getAttached(ExampleMod.COLLAR);
+			if (entity == null) return;
+
+			if (Boolean.TRUE.equals(entity.getAttached(ExampleMod.MAID))) drawOutfit(poses, collector);
+
+			String collar = entity.getAttached(ExampleMod.COLLAR);
 			if (collar == null) return;
 
 			// The name looks like collar_light_blue_gold or electric_collar_red_iron.
@@ -121,6 +126,52 @@ public class ExampleModClient implements ClientModInitializer {
 				box(pose, buffer, -4.4F, -0.2F, -2.6F, 4.4F, 1.3F, 2.6F, band);
 				box(pose, buffer, -1, 1.3F, -3, 1, 3.3F, -2.4F, tag);
 			});
+			poses.popPose();
+		}
+
+		private static final int BLACK = 0xFF1D1D22;
+		private static final int WHITE = 0xFFF2F2F2;
+
+		// A black dress with a white apron, cuffs and headband.
+		private void drawOutfit(PoseStack poses, SubmitNodeCollector collector) {
+			PlayerModel model = getParentModel();
+
+			part(poses, collector, model.body, (pose, buffer) -> {
+				box(pose, buffer, -4.3F, 0, -2.35F, 4.3F, 10, 2.35F, BLACK);
+				// Skirt.
+				box(pose, buffer, -5.2F, 10, -3.2F, 5.2F, 16, 3.2F, BLACK);
+				box(pose, buffer, -5.4F, 15.2F, -3.4F, 5.4F, 16.2F, 3.4F, WHITE);
+				// Apron and its straps.
+				box(pose, buffer, -3, 4, -2.6F, 3, 10, -2.35F, WHITE);
+				box(pose, buffer, -3.2F, 10, -3.5F, 3.2F, 15.2F, -3.2F, WHITE);
+				box(pose, buffer, -3, 0, -2.55F, -2, 4, -2.35F, WHITE);
+				box(pose, buffer, 2, 0, -2.55F, 3, 4, -2.35F, WHITE);
+			});
+			part(poses, collector, model.rightArm, (pose, buffer) -> {
+				box(pose, buffer, -3.4F, -2.4F, -2.4F, 1.4F, 2.5F, 2.4F, BLACK);
+				box(pose, buffer, -3.35F, 7.5F, -2.35F, 1.35F, 8.7F, 2.35F, WHITE);
+			});
+			part(poses, collector, model.leftArm, (pose, buffer) -> {
+				box(pose, buffer, -1.4F, -2.4F, -2.4F, 3.4F, 2.5F, 2.4F, BLACK);
+				box(pose, buffer, -1.35F, 7.5F, -2.35F, 3.35F, 8.7F, 2.35F, WHITE);
+			});
+			part(poses, collector, model.head, (pose, buffer) -> {
+				box(pose, buffer, -4.7F, -9, -1.5F, 4.7F, -8.3F, 0.2F, WHITE);
+				for (int x = -4; x <= 3; x += 2) {
+					box(pose, buffer, x, -10, -1.2F, x + 1, -9, -0.2F, WHITE);
+				}
+			});
+		}
+
+		private interface Shape {
+			void draw(PoseStack.Pose pose, VertexConsumer buffer);
+		}
+
+		private static void part(PoseStack poses, SubmitNodeCollector collector, ModelPart modelPart,
+				Shape shape) {
+			poses.pushPose();
+			modelPart.translateAndRotate(poses);
+			collector.submitCustomGeometry(poses, RenderTypes.debugFilledBox(), shape::draw);
 			poses.popPose();
 		}
 
