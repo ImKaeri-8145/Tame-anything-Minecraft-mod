@@ -30,6 +30,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.fabricmc.fabric.api.menu.v1.ExtendedMenuProvider;
 import net.fabricmc.fabric.api.menu.v1.ExtendedMenuType;
 import net.minecraft.core.BlockPos;
@@ -140,6 +141,13 @@ public class ExampleMod implements ModInitializer {
 
 	private static Item batStaff;
 	private static Item remote;
+	private static Item maidOutfit;
+
+	// Whether a player is wearing the maid outfit. Survives death.
+	public static final AttachmentType<Boolean> MAID = AttachmentRegistry.create(
+			Identifier.fromNamespaceAndPath("modid", "maid"),
+			builder -> builder.persistent(Codec.BOOL).copyOnDeath()
+					.syncWith(ByteBufCodecs.BOOL, AttachmentSyncPredicate.all()));
 	private static final Map<String, Item> COLLARS = new HashMap<>();
 	private static final String[] COLORS = { "white", "orange", "magenta", "light_blue", "yellow", "lime",
 			"pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black" };
@@ -226,6 +234,7 @@ public class ExampleMod implements ModInitializer {
 			}
 		}
 		remote = addItem("remote");
+		maidOutfit = addItem("maid_outfit");
 		creatureBucket = addItem("creature_bucket");
 		Registry.register(BuiltInRegistries.MENU, Identifier.fromNamespaceAndPath("modid", "mob"), MOB_MENU);
 
@@ -237,6 +246,7 @@ public class ExampleMod implements ModInitializer {
 						.displayItems((context, output) -> {
 							output.accept(batStaff);
 							output.accept(remote);
+							output.accept(maidOutfit);
 							for (String kind : new String[] { "collar_", "electric_collar_" }) {
 								for (String color : COLORS) {
 									output.accept(COLLARS.get(kind + color + "_iron"));
@@ -429,6 +439,12 @@ public class ExampleMod implements ModInitializer {
 			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 				checkPetting(player, server.getTickCount());
 				giveRemote(player);
+				for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+					keepUnbroken(player.getInventory().getItem(i));
+				}
+				for (EquipmentSlot slot : EquipmentSlot.values()) {
+					keepUnbroken(player.getItemBySlot(slot));
+				}
 			}
 
 			LEASHES.entrySet().removeIf(leash -> {
@@ -452,6 +468,9 @@ public class ExampleMod implements ModInitializer {
 			for (ServerLevel level : server.getAllLevels()) {
 				for (Entity entity : level.getAllEntities()) {
 					if (!(entity instanceof Mob mob)) continue;
+					for (EquipmentSlot slot : EquipmentSlot.values()) {
+						keepUnbroken(mob.getItemBySlot(slot));
+					}
 					if (mob instanceof TamableAnimal) {
 						if (((TamableAnimal) mob).isTame() && mob.getTarget() instanceof Player) mob.setTarget(null);
 						if (((TamableAnimal) mob).isTame()) showSit(mob, ((TamableAnimal) mob).isOrderedToSit());
@@ -694,6 +713,14 @@ public class ExampleMod implements ModInitializer {
 		if (level.addFreshEntity(creature)) player.setItemInHand(hand, new ItemStack(Items.BUCKET));
 	}
 
+	// Unbreaking means the item never wears out.
+	private static void keepUnbroken(ItemStack stack) {
+		if (stack.isDamaged() && stack.getEnchantments().keySet().stream()
+				.anyMatch(enchantment -> enchantment.is(Enchantments.UNBREAKING))) {
+			stack.setDamageValue(0);
+		}
+	}
+
 	private static Item addItem(String name) {
 		ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath("modid", name));
 		return Registry.register(BuiltInRegistries.ITEM, key, new Item(new Item.Properties().setId(key).stacksTo(1)));
@@ -727,7 +754,28 @@ public class ExampleMod implements ModInitializer {
 
 		if (!owner.equals(player.getUUID())) return InteractionResult.PASS;
 
-		// Shears take the collar off.
+		// The other player accepts the outfit by crouching.
+		if (held.is(maidOutfit)) {
+			if (Boolean.TRUE.equals(target.getAttached(MAID)) || !target.isShiftKeyDown()) return InteractionResult.PASS;
+			if (player instanceof ServerPlayer) {
+				target.setAttached(MAID, true);
+				held.consume(1, player);
+			}
+			return InteractionResult.SUCCESS;
+		}
+
+		// Shears take the outfit off first, then the collar.
+		if (held.is(Items.SHEARS) && Boolean.TRUE.equals(target.getAttached(MAID))) {
+			if (player instanceof ServerPlayer holder) {
+				target.removeAttached(MAID);
+				ItemStack outfit = new ItemStack(maidOutfit);
+				if (!holder.getInventory().add(outfit)) {
+					holder.spawnAtLocation((ServerLevel) holder.level(), outfit);
+				}
+			}
+			return InteractionResult.SUCCESS;
+		}
+
 		if (held.is(Items.SHEARS)) {
 			if (player instanceof ServerPlayer holder && target instanceof ServerPlayer other) {
 				Item collar = COLLARS.get(other.getAttached(COLLAR));
